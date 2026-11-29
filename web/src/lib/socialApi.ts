@@ -13,6 +13,7 @@ export interface Review { cuts: number[]; frames: number; fps: number; sheet: st
 export interface Pack { instagram: string; facebook: string; commentInstagram: string; commentFacebook: string; whatsapp?: string; youtubeComment?: string; altText: string; keywords: string[]; facebookTags: string[]; youtubeTitle: string; youtubeDescription: string; youtubeTags: string[]; keywordPlaces: string[]; slot: string | null; platforms: string[]; checks: Check[]; folder: string | null }
 export interface Script { title: string; trade: string; logline: string; aiEmployee: { name: string; icon: string; color: string; does: string[]; howItWorks: string }; honesty: string; tip: string; forward: string; unexpected: string; runningGag: string; tradePhysics: string; keywords: { primary: string; ownerSide: string; secondary: string[]; evidence: string[]; facebookTags: string[]; youtubeTitle: string }; location: string; parts: { light: string; audio: string; props: string; time: string; shots: Shot[] }[]; screens: Record<string, any>; caption: { line1: string; story: string }; question: string; altText: string }
 export interface Episode {
+  autopilot?: { on: boolean; from: string; to: string; dry: boolean; startedAt: number; endedAt?: number; result?: string };
   id: string; num: number; title: string; createdAt: number; updatedAt: number; capUsd: number; auto: boolean; archived?: boolean; aiConfirmed?: 'yes' | 'later'; comments?: Comment[]; spent: number; running: StageId | null; blocked: Record<StageId, string>;
   stages: Record<StageId, StageState>; events: { id: number; at: number; stage: string | null; kind: string; text: string }[];
   ledger: { at: number; what: string; provider: string; model?: string; usd: number; estimate?: number; state: string }[];
@@ -38,10 +39,19 @@ export interface CastInfo { key: string; name: string; about: string; image: str
 export interface Home {
   ready: boolean; series: { name: string; handle: string; hookTypes: string[]; assetsExpire: string; cast: CastInfo[]; voices: number } | null;
   episodes: Brief[]; history: Past[]; slots: Slot[]; next: number; keys: { topview: boolean; kie: boolean };
+  /** The series being looked at, the others to switch to, and what this one still needs. */
+  show?: { id: string; list: { id: string; name: string; handle: string; ready: boolean }[]; setup: SetupItem[] };
 }
+export interface SetupItem { key: string; label: string; done: boolean; optional?: boolean; note: string }
+export interface Show { id: string; name: string; handle: string; createdAt: number; archived?: boolean; from?: string; language?: string; niche?: string; ready: boolean; episodes: number; setup: SetupItem[] }
+export interface Accounts { instagram?: { handle: string }; facebook?: { page: string; assetId: string; businessId: string }; youtube?: { channelId: string; handle?: string } }
+/** Which series the app is working in: every call says so, and pictures carry it too. Leo's 24-Hour Fix is "leo". */
+let SERIES = lsGet('socialSeries') || 'leo';
+export const currentShow = () => SERIES;
+export function setShow(id: string) { SERIES = id || 'leo'; lsSet('socialSeries', SERIES); }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const r = await fetch(`/api/social${path}`, { method, credentials: 'include', headers: body instanceof Blob ? { 'Content-Type': 'application/octet-stream' } : body !== undefined ? { 'Content-Type': 'application/json' } : {}, body: body instanceof Blob ? body : body !== undefined ? JSON.stringify(body) : undefined });
+  const r = await fetch(`/api/social${path}`, { method, credentials: 'include', headers: { 'X-HQ-Series': SERIES, ...(body instanceof Blob ? { 'Content-Type': 'application/octet-stream' } : body !== undefined ? { 'Content-Type': 'application/json' } : {}) }, body: body instanceof Blob ? body : body !== undefined ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error((j as any).error || 'That didn’t work just now.');
   return j as T;
@@ -51,7 +61,9 @@ const ep = (id: string, p = '') => `/episodes/${encodeURIComponent(id)}${p}`;
 export const socialApi = {
   home: () => call<Home>('GET', ''),
   get: (id: string) => call<Ep>('GET', ep(id)),
-  create: (b: { brief: string; hookStyle: string; num?: number }) => call<Ep>('POST', '/episodes', b),
+  create: (b: { brief: string; hookStyle: string; num?: number; autopilot?: { dry: boolean } }) => call<Ep>('POST', '/episodes', b),
+  autopilot: (id: string, b: { from: string; to: string; dry: boolean }) => call<Ep & { said: string }>('POST', ep(id, '/autopilot'), b),
+  autopilotStop: (id: string) => call<Ep>('POST', ep(id, '/autopilot/stop')),
   remove: (id: string, num: number) => call<{ ok: true }>('DELETE', `${ep(id)}?confirm=${num}`),
   archive: (id: string, on: boolean) => call('POST', ep(id, '/archive'), { on }),
   auto: (id: string, on: boolean) => call<Ep>('POST', ep(id, '/auto'), { on }),
@@ -90,6 +102,12 @@ export const socialApi = {
   postingOpen: (platform: string) => call('POST', '/posting/open', { platform }),
   postingClose: () => call('POST', '/posting/close'),
   key: (name: string, key: string) => call<{ set: boolean }>('PUT', `/keys/${name}`, { key }),
+  shows: () => call<{ list: Show[]; importable: string[]; importDir: string }>('GET', '/shows'),
+  showCreate: (b: { name: string; handle?: string; how: 'copy' | 'blank' | 'import'; from?: string; folder?: string; language?: string; niche?: string }) => call<{ show: Show }>('POST', '/shows', b),
+  showUpdate: (id: string, b: { name?: string; handle?: string; archived?: boolean }) => call<{ show: Show }>('PATCH', `/shows/${encodeURIComponent(id)}`, b),
+  showFill: (id: string, b: { how: 'copy' | 'import'; from?: string; folder?: string }) => call<{ ok: true }>('POST', `/shows/${encodeURIComponent(id)}/fill`, b),
+  accounts: () => call<{ series: string; accounts: Accounts }>('GET', '/accounts'),
+  accountsSet: (b: { instagram?: string; facebookPage?: string; facebookAsset?: string; facebookBusiness?: string; youtubeChannel?: string; youtubeHandle?: string }) => call<{ series: string; accounts: Accounts }>('PUT', '/accounts', b),
   gen: () => call<GenState>('GET', '/gen'),
   genSet: (b: { pictures?: Gen; videos?: Gen; hfUsd?: number | null }) => call<GenState>('PUT', '/gen', b),
   hfLogin: () => call<{ ok: boolean }>('POST', '/gen/higgsfield/login'),
@@ -97,7 +115,7 @@ export const socialApi = {
 };
 export const stillUrl = (id: string, part: number, shot: number, v: string) => `/api/social/episodes/${encodeURIComponent(id)}/still?part=${part}&shot=${shot}&v=${encodeURIComponent(v)}`;
 export const epFileUrl = (id: string, path: string, download = false) => `/api/social/episodes/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}${download ? '&download=1' : ''}`;
-export const seriesFileUrl = (path: string) => `/api/social/series/file?path=${encodeURIComponent(path)}`;
+export const seriesFileUrl = (path: string) => `/api/social/series/file?path=${encodeURIComponent(path)}&series=${encodeURIComponent(SERIES)}`;
 export const usd = (n: number) => `$${n.toFixed(2)}`;
 /** Who draws the pictures and who renders the videos. */
 export type Gen = 'topview' | 'kie' | 'higgsfield';

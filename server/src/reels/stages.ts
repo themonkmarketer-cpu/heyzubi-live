@@ -10,7 +10,7 @@ import { ffmpeg, probe, py } from './media.js';
 import { download, GEN_NAME, genPrefs, hfImageSubmit, hfVideoQuote, hfVideoSubmit, hfWait, HF_IMAGE, HF_VIDEO, KIE_CREDITS, KIE_USD, kieImageSubmit, kieSubmit, kieWait, MODEL_IMAGE, MODEL_VIDEO, ProviderError, speak, tvQuote, tvSubmit, tvUpload, tvWait, type Gen } from './providers.js';
 import { buildPrompt, imageBody, leadKey, named, refsFor, retakeBody, videoBody, videoKey, type PartRefs } from './prompts.js';
 import { buildScreens } from './screens.js';
-import { allEpisodes, ensureDir, epDir, epFile, formula, getEpisode, getKey, listEpisodes, log, ownerOf, patch, ReelError, series, seriesDir, seriesText, slots, spent } from './store.js';
+import { allEpisodes, ensureDir, epDir, epFile, formula, inSeries, seriesEpisodes, seriesOf, getEpisode, getKey, listEpisodes, log, ownerOf, patch, ReelError, series, seriesDir, seriesText, slots, spent } from './store.js';
 import { STAGES, type CastMember, type Episode, type PartReview, type RenderVersion, type Script, type StageId, type StoryOption } from './types.js';
 import { askJson, autocomplete } from './writer.js';
 
@@ -126,7 +126,7 @@ async function runScript(id: string, signal: AbortSignal, opts: Record<string, a
   const voices = sr.voices.map((v) => `${v.id}: ${v.name} (${v.note})`).join('\n');
   const seriesCast = sr.cast.map((c) => `${c.key}: ${c.name}, ${c.about}`).join('\n');
   say(id, 'script', prior ? 'Rewriting with your notes' : 'Writing the script');
-  const history = [...sr.history, ...allEpisodes().filter((x) => x.id !== id && x.script).map((x) => ({ num: x.num, title: x.title, trade: x.script!.trade, aiEmployee: x.script!.aiEmployee.name, lines: spoken(x.script!).map((l) => l.line!), slot: null, usd: null, status: '', cast: [], hook: [] }))];
+  const history = [...sr.history, ...seriesEpisodes().filter((x) => x.id !== id && x.script).map((x) => ({ num: x.num, title: x.title, trade: x.script!.trade, aiEmployee: x.script!.aiEmployee.name, lines: spoken(x.script!).map((l) => l.line!), slot: null, usd: null, status: '', cast: [], hook: [] }))];
   const fix = (s: Script): Script => {
     for (const part of s.parts ?? []) (part.shots ?? []).forEach((x, i) => { x.n = i + 1; x.start = Number(x.start); x.end = Number(x.end); x.speaker = String(x.speaker ?? '').toLowerCase().trim(); if (!x.line) { delete x.line; } });
     for (const c of s.cast ?? []) { c.key = String(c.key).toLowerCase(); c.parts = (c.parts ?? [1, 2]).map(Number); }
@@ -160,7 +160,7 @@ async function runScript(id: string, signal: AbortSignal, opts: Record<string, a
 /** After the owner edits a line or a screen by hand. */
 export function recheck(e: Episode) {
   const sr = series();
-  if (e.script) e.checks = scriptChecks(e.script, [...sr.history, ...allEpisodes().filter((x) => x.id !== e.id && x.script).map((x) => ({ num: x.num, title: x.title, trade: '', aiEmployee: '', lines: spoken(x.script!).map((l) => l.line!), slot: null, usd: null, status: '', cast: [], hook: [] }))]);
+  if (e.script) e.checks = scriptChecks(e.script, [...sr.history, ...seriesEpisodes().filter((x) => x.id !== e.id && x.script).map((x) => ({ num: x.num, title: x.title, trade: '', aiEmployee: '', lines: spoken(x.script!).map((l) => l.line!), slot: null, usd: null, status: '', cast: [], hook: [] }))]);
 }
 
 // ---------- making ----------
@@ -719,12 +719,15 @@ export function pickVersion(id: string, part: number, v: number) {
 
 /** After a restart: paid jobs are waited for again; anything else that was mid-way says so. */
 export function resumeReels() {
-  for (const e of allEpisodes()) {
+  for (const e of allEpisodes()) inSeries(seriesOf(e), () => resumeOne(e));
+}
+function resumeOne(e: Episode) {
+  {
     const s = STAGES.find((x) => e.stages[x].status === 'running');
-    if (!s) continue;
+    if (!s) return;
     if (s === 'schedule') {
       patch(e.id, (x) => { x.stages.schedule.status = 'needs_you'; delete x.stages.schedule.progress; for (const [k, r] of Object.entries(x.schedule.results)) if (r.status === 'asked') x.schedule.results[k] = { status: 'failed', at: now(), note: 'HeyZubi restarted while this was being scheduled. Say “schedule” again: what is scheduled already is found and not done twice.' }; });
-      continue;
+      return;
     }
     const paid = e.render.parts.some((p) => p.versions.some((v) => v.state === 'submitted' && v.task)) || e.cast.some((c) => c.task);
     patch(e.id, (x) => { x.stages[s].status = paid && s === 'review' ? 'needs_you' : 'failed'; x.stages[s].error = 'HeyZubi restarted while this was working. Press Run again: paid jobs are picked up where they were, not paid twice.'; delete x.stages[s].progress; });

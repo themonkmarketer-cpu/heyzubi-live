@@ -380,7 +380,9 @@ def screen(a):
     qs = np.array([q if q is not None else np.zeros((4, 2)) for q, _ in fits])
     res = np.array([r for _, r in fits])
     ok = np.isfinite(res)
-    if ok.sum() < max(3, 0.3 * len(fr)):
+    # min_share: a search that also looks in the shots beside a device's own (its cut landed early or late) finds the display
+    # in a smaller share of the frames, and only those frames get the screen.
+    if ok.sum() < max(3, a.get("min_share", 0.3) * len(fr)):
         return done({"ok": False, "why": "no blank display found in %d of %d frames" % (len(fr) - int(ok.sum()), len(fr))})
     med = np.median(res[ok])
     ok &= res <= max(2.5 * med, 1.5)

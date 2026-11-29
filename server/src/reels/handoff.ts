@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { cleanShots } from './edit.js';
-import { allEpisodes, epFile, series, slotLabel, socialDir } from './store.js';
+import { allEpisodes, DEFAULT_SERIES, epFile, series, seriesOf, slotLabel, socialDir } from './store.js';
 import { studioShots } from './studio.js';
 import type { CastMember, Episode } from './types.js';
 
@@ -150,7 +150,7 @@ async function writeAll(): Promise<number[]> {
   let pages: Record<string, { url: string }> = {};
   try { pages = series().pages ?? {}; } catch { /* no series yet */ }
   const made: number[] = [];
-  for (const e of allEpisodes()) {
+  for (const e of allEpisodes().filter((x) => seriesOf(x) === DEFAULT_SERIES)) {
     if (!ready(e)) continue;
     const dir = path.join(handoffDir(), `ep${two(e.num)}`);
     const b = brief(e, pages);

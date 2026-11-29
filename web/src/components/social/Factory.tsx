@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Archive, ArrowLeft, CalendarClock, Check as CheckIcon, Clapperboard, Copy, Download, Ellipsis, Film, ImageIcon, LayoutTemplate, Lightbulb, Loader2, MonitorSmartphone, PanelRightClose, PanelRightOpen, PenLine, RefreshCw, Trash2, Users, Volume2, X } from 'lucide-react';
+import { AlertTriangle, Rocket, Archive, ArrowLeft, CalendarClock, Check as CheckIcon, Clapperboard, Copy, Download, Ellipsis, Film, ImageIcon, LayoutTemplate, Lightbulb, Loader2, MonitorSmartphone, PanelRightClose, PanelRightOpen, PenLine, RefreshCw, Trash2, Users, Volume2, X } from 'lucide-react';
 import { epFileUrl, GEN_NAME, saidDone, seriesFileUrl, socialApi, usd, voiceDrift, waitingSaid, type ChatState, type Check, type Gen, type Episode, type Shot, type Slot, type StageId, type Version } from '../../lib/socialApi';
 import { lsGet, lsSet } from '../../lib/storage';
 import { useStore } from '../../store';
@@ -98,6 +98,7 @@ export function FactoryPage({ id, onBack, onKeys }: { id: string; onBack: () => 
         <button type="button" className="icon-btn" onClick={onBack} aria-label="All episodes" title="All episodes"><ArrowLeft size={16} /></button>
         <div className="fx__name"><b>Episode {ep.num}: {ep.title}</b><small>{run ? run.progress ?? 'Working' : s === 'needs' && cur.id === now ? 'Waiting for your answer in the Zubi window' : now === 'schedule' && stateOf(ep, TABS[7]) === 'done' ? 'All done' : ''}</small></div>
         <span className="fx__sp" />
+        <Autopilot ep={ep} onChange={load} onError={setError} />
         <span className="fx__money" title="Spent of this episode’s limit"><span><b>{usd(ep.spent)}</b>{ep.capUsd ? ` of ${usd(ep.capUsd)}` : ' spent'}</span>{ep.capUsd > 0 && <i><em style={{ width: `${pct}%` }} /></i>}</span>
         <span className="fx__menu">
           <button type="button" className="icon-btn" aria-label="More" title="More" aria-expanded={menu === 'menu'} onClick={() => { setMenu(menu ? null : 'menu'); setSure(false); }}><Ellipsis size={16} /></button>
@@ -397,5 +398,33 @@ function ZubiPanel({ id, ep, chat, setChat, loadErr, onChange, onShut }: { id: s
         stop: () => socialApi.chatStop(id),
       }} />}
     </aside>
+  );
+}
+
+// ---------- autopilot: a range of steps where Zubi answers every question itself ----------
+function Autopilot({ ep, onChange, onError }: { ep: Episode; onChange: () => void; onError: (m: string) => void }) {
+  const firstOpen = TABS.find((t) => stateOf(ep, t) !== 'done')?.id ?? 'schedule';
+  const [open, setOpen] = useState(false);
+  const [from, setFrom] = useState<TabId>(firstOpen);
+  const [to, setTo] = useState<TabId>('schedule');
+  const [dry, setDry] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const ap = ep.autopilot, name = (k: string) => TABS.find((t) => t.id === k)?.name ?? k;
+  const run = async (fn: () => Promise<unknown>) => { setBusy(true); try { await fn(); setOpen(false); onChange(); } catch (e) { onError((e as Error).message); } setBusy(false); };
+  if (ap?.on) return <span className="fx__auto is-on" title={`Zubi answers every step from ${name(ap.from)} to ${name(ap.to)} itself`}><Loader2 size={13} className="spin" aria-hidden /> Autopilot {name(ap.from)} → {name(ap.to)}{ap.dry && ap.to === 'schedule' ? ' (test schedule)' : ''}<button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => void run(() => socialApi.autopilotStop(ep.id))}>Stop</button></span>;
+  const fi = TABS.findIndex((t) => t.id === from), ti = TABS.findIndex((t) => t.id === to);
+  return (
+    <span className="fx__menu">
+      <button type="button" className="btn btn--secondary btn--sm" aria-expanded={open} onClick={() => { setFrom(firstOpen); setOpen(!open); }}><Rocket size={14} aria-hidden /> Autopilot</button>
+      {open && <div className="fx__pop fx__autopop" role="dialog" aria-label="Autopilot">
+        <b>Autopilot</b>
+        <p>Zubi answers every step in this range itself, with no stops: picks the story and the cover by looking at them, approves the script, cast, cut and captions, renders within this episode’s limit, and schedules. It stops only at the end, or if something blocks it.</p>
+        <div className="fx__autorow"><label><span>From</span><select className="text-input" value={from} onChange={(e) => setFrom(e.target.value as TabId)}>{TABS.map((t) => <option key={t.id} value={t.id} disabled={stateOf(ep, t) === 'done' && t.id !== firstOpen}>{t.name}</option>)}</select></label>
+          <label><span>To</span><select className="text-input" value={to} onChange={(e) => setTo(e.target.value as TabId)}>{TABS.map((t, i) => <option key={t.id} value={t.id} disabled={i < fi}>{t.name}</option>)}</select></label></div>
+        {to === 'schedule' && <label className="fx__autodry"><input type="checkbox" checked={dry} onChange={(e) => setDry(e.target.checked)} /> End with a test schedule (fill everything in, press nothing)</label>}
+        <button type="button" className="btn btn--primary btn--sm" disabled={busy || fi > ti} onClick={() => void run(() => socialApi.autopilot(ep.id, { from, to, dry }))}>{busy ? 'Starting…' : `Run ${name(from)} → ${name(to)}`}</button>
+        <small>Your limit for this episode is {usd(ep.capUsd)}; the render is approved only within it.</small>
+      </div>}
+    </span>
   );
 }

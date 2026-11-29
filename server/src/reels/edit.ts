@@ -219,7 +219,6 @@ export async function buildEdit(ep: Episode, o: RunOpts & { say: (t: string) => 
     const inF = Math.round((k.a - Math.max(part === 1 ? Math.max(0, opt.trimStart) : 0, pl.st[i])) * rv.fps), lenF = Math.round((k.b - k.a) * rv.fps);
     const f0 = re ? so.f0 ?? inF : Math.max(so.f0 ?? 0, Math.round(k.a * rv.fps)), f1 = re ? so.f1 ?? inF + lenF - 1 : Math.min(so.f1 ?? Infinity, Math.round(k.b * rv.fps) - 1);
     if (f1 - f0 < 2) { stats[sid] = { off: true, why: 'its shot is too short now', part, shot: x.n }; continue; }
-    const at = (part === 2 ? p1 : 0) + k.at + (re ? (f0 - inF) / rv.fps : f0 / rv.fps - k.a);
     o.say(`Screen ${id.slice(1)}: laying it on the device`);
     const tag = `${id}-${part}-${x.n}`;
     const video = partFile(ep, part)!;
@@ -227,9 +226,31 @@ export async function buildEdit(ep: Episode, o: RunOpts & { say: (t: string) => 
     // The same screen on the same frames is laid once: an edit elsewhere doesn't wait for it again.
     const kf = path.join(dir, 'overlays', tag, 'made.json'), key = JSON.stringify(['2', args.video, fs.statSync(args.video).mtimeMs, f0, f1, fs.statSync(args.screen).mtimeMs, args.motion]);
     let r: any = null;
-    try { const was = JSON.parse(fs.readFileSync(kf, 'utf8')); if (was.key === key && (!was.r.ok || fs.existsSync(path.join(dir, 'overlays', tag, `${tag}_000.png`)))) r = was.r; } catch { /* not made yet */ }
-    if (!r) { r = await py<any>(id === 's2' ? 'laptop' : 'screen', args, { ...o, minutes: 25, onLine: (t) => o.say(`Screen ${id.slice(1)}: ${t}`) }); fs.mkdirSync(path.dirname(kf), { recursive: true }); fs.writeFileSync(kf, JSON.stringify({ key, r })); }
-    stats[sid] = { ...r, shot: x.n, part, f0, f1 };
+    // A "no blank display" from before the search beside the shot existed (no `wide` mark) is tried again.
+    try { const was = JSON.parse(fs.readFileSync(kf, 'utf8')); if (was.key === key && (was.r.ok ? fs.existsSync(path.join(dir, 'overlays', tag, `${tag}_000.png`)) : was.r.wide || !/no blank display/.test(String(was.r.why)))) r = was.r; } catch { /* not made yet */ }
+    if (!r) {
+      const kind = id === 's2' ? 'laptop' : 'screen', run = (a: typeof args) => py<any>(kind, a, { ...o, minutes: 25, onLine: (t) => o.say(`Screen ${id.slice(1)}: ${t}`) });
+      r = await run(args);
+      // A render's cuts can land a shot early or late (an extra cut, a shot that runs long): when the blank display isn't in
+      // this shot's frames, it is looked for in the shots on either side too, where they run straight on in the cut and have
+      // no screen of their own, and laid only on the frames that show it. A window set by hand is kept as it is.
+      if (!r.ok && /no blank display/.test(String(r.why)) && !re && so.f0 === undefined && so.f1 === undefined) {
+        const shots = s.parts[part - 1].shots, mine = (j: number) => !!(shots[j]?.screen || opt.screenOn?.[`${part}-${shots[j]?.n}`]);
+        const nb = (j: number) => { const q = j >= 0 && j < shots.length && !mine(j) ? pl.kept.get(shots[j].n) : undefined; return q && !ep.render.parts[part - 1].versions.some((v) => v.kind === 'shot' && v.shot === shots[j].n && v.state === 'completed') ? q : undefined; };
+        const prev = nb(i - 1), next = nb(i + 1), run1 = (a: { a: number; b: number; at: number }, b: { a: number; b: number; at: number }) => Math.abs(a.b - b.a) < 0.05 && Math.abs(a.at + (a.b - a.a) - b.at) < 0.05;
+        const w0 = prev && run1(prev, k) ? Math.round(prev.a * rv.fps) : f0, w1 = next && run1(k, next) ? Math.round(next.b * rv.fps) - 1 : f1;
+        if (w0 !== f0 || w1 !== f1) {
+          o.say(`Screen ${id.slice(1)}: not in its own shot; looking in the shots beside it`);
+          const r2 = await run({ ...args, f0: w0, f1: w1, min_share: Math.min(0.3, Math.max(0.06, 0.5 * (f1 - f0 + 1) / (w1 - w0 + 1))) } as typeof args);
+          if (r2.ok) r = { ...r2, win: [w0, w1], note: `found ${w0 < f0 ? 'from the shot before' : ''}${w0 < f0 && w1 > f1 ? ' and ' : ''}${w1 > f1 ? 'into the shot after' : ''}` };
+        }
+        r = { ...r, wide: true };
+      }
+      fs.mkdirSync(path.dirname(kf), { recursive: true }); fs.writeFileSync(kf, JSON.stringify({ key, r }));
+    }
+    const fs0 = r.win?.[0] ?? f0;
+    const at = (part === 2 ? p1 : 0) + k.at + (re ? (fs0 - inF) / rv.fps : fs0 / rv.fps - k.a);
+    stats[sid] = { ...r, shot: x.n, part, f0: fs0, f1: r.win?.[1] ?? f1 };
     if (r.ok) { if (!extra) wake[id] = at + (Number(r.first) || 0) / rv.fps; ov.push({ name: tag, at }); previews.push(`edit/previews/${tag}.jpg`); }
   }
 

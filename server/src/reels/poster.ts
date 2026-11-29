@@ -11,7 +11,7 @@ import { box, displayFor } from '../box.js';
 import { screenFor, screenForWork } from '../computer.js';
 import { primaryBotId } from '../engine.js';
 import { getBotRow } from '../store.js';
-import { epFile, ensureDir, ReelError, series, seriesDir } from './store.js';
+import { currentSeries, DEFAULT_SERIES, epFile, ensureDir, ReelError, series, seriesDir } from './store.js';
 import type { Episode } from './types.js';
 
 export type Platform = 'instagram' | 'facebook' | 'youtube' | 'whatsapp';
@@ -25,7 +25,8 @@ export function accounts(): Accounts {
   try { return JSON.parse(fs.readFileSync(path.join(seriesDir(), 'posting.json'), 'utf8')) as Accounts; } catch { return {}; }
 }
 /** Outside the team members' profiles, which a screen's tidy-up may close. */
-const PROFILE = () => process.env.HQ_POSTING_PROFILE || path.join(process.env.HOME || '/root', 'heyzubi', 'posting');
+/** One Chrome profile per series, so each stays signed in to its own accounts; Leo's is the one it always had. */
+const PROFILE = () => { const base = process.env.HQ_POSTING_PROFILE || path.join(process.env.HOME || '/root', 'heyzubi', 'posting'), sid = currentSeries(); return sid === DEFAULT_SERIES ? base : `${base}-${sid}`; };
 const CHROME = () => ['/opt/google/chrome/chrome', '/usr/bin/google-chrome-stable', '/usr/lib/chromium/chromium', '/usr/bin/chromium'].find((f) => fs.existsSync(f));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -86,13 +87,15 @@ async function closePlain(): Promise<void> {
   await Promise.race([gone, sleep(8000)]);
   if (c.exitCode === null && !c.signalCode) c.kill('SIGKILL');
 }
+let browserProfile = '';
 async function launch(): Promise<Browser> {
-  if (browser && !browser.gone) return browser;
+  if (browser && !browser.gone && browserProfile === PROFILE()) return browser;
+  if (browser && !browser.gone) await closeBrowser(); // open on another series' profile
   await closePlain();
   const child = await spawnChrome(['--remote-debugging-pipe', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-features=CalculateNativeWinOcclusion', 'about:blank'], ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']);
   const b = new Browser(child, child.stdio[3] as Writable, child.stdio[4] as Readable);
   await b.send('Target.setDiscoverTargets', { discover: true }, undefined, 30).catch(() => { throw new ReelError('The posting browser didn’t start.'); });
-  browser = b;
+  browser = b; browserProfile = PROFILE();
   return b;
 }
 /** Closed properly, so the sign-ins are written down. */
@@ -246,6 +249,52 @@ export async function openUrlForSignIn(url: string): Promise<void> {
   await box.bash('wmctrl -x -a HQPosting; wmctrl -x -r HQPosting -b add,maximized_vert,maximized_horz', 8, screenId).catch(() => {});
 }
 
+/**
+ * A date picker's own calendar (Instagram's, Facebook's), found as the smallest box around a "Month YYYY" heading that holds
+ * a month's grid of day numbers, so a month shown anywhere else on the page (Instagram's weekly calendar behind its window)
+ * never counts. Its own arrow beside that heading is pressed until the month is right (the next month is often the slot's),
+ * and the day is picked from its own grid, never a greyed-out one. Anything that can't be done stops with the reason.
+ */
+async function calendarPick(t: Tab, y: number, m: number, d: number, who: string): Promise<void> {
+  const want = `${MONTHS[m - 1]} ${y}`;
+  const look = () => t.ev((want: string, d: number) => {
+    const vis = (e: Element) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const txt = (e: Element) => ((e as HTMLElement).innerText ?? e.textContent ?? '').trim();
+    const heads = [...document.querySelectorAll<HTMLElement>('body *')].filter((e) => vis(e) && /^[A-Z][a-z]+ \d{4}$/.test(txt(e)));
+    let best: { head: HTMLElement; box: HTMLElement; area: number } | null = null;
+    for (const head of heads.filter((h) => !heads.some((o) => o !== h && h.contains(o)))) {
+      let box: HTMLElement | null = head;
+      for (let i = 0; i < 9 && box; i++) {
+        box = box.parentElement;
+        if (!box) break;
+        const nums = [...box.querySelectorAll('*')].filter((e) => e.children.length === 0 && vis(e) && /^\d{1,2}$/.test(txt(e)));
+        if (nums.length >= 28) { const r = box.getBoundingClientRect(), area = r.width * r.height; if (!best || area < best.area) best = { head, box, area }; break; }
+      }
+    }
+    if (!best) return null;
+    const { head, box } = best, hr = head.getBoundingClientRect(), mid = hr.y + hr.height / 2, month = txt(head);
+    const at = (e: Element) => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; };
+    const arrows = [...box.querySelectorAll<HTMLElement>('button,[role=button],svg')].filter((b) => vis(b) && !head.contains(b) && !b.contains(head) && Math.abs(at(b).y - mid) < Math.max(24, hr.height) && !/^\d{1,2}$/.test(txt(b)));
+    const named = arrows.find((b) => /next/i.test(b.getAttribute('aria-label') ?? ''));
+    const right = arrows.filter((b) => at(b).x > hr.x + hr.width / 2).sort((a, b) => at(b).x - at(a).x)[0];
+    const off = (e: Element) => !!e.closest('[aria-disabled="true"],[disabled]') || getComputedStyle(e as HTMLElement).pointerEvents === 'none' || Number(getComputedStyle(e as HTMLElement).opacity) < 0.5;
+    const day = [...box.querySelectorAll('*')].filter((e) => e.children.length === 0 && vis(e) && txt(e) === String(d) && e.getBoundingClientRect().y > hr.y + hr.height / 2 && !off(e))[0];
+    return { month, on: month === want, next: named ? at(named) : right ? at(right) : null, day: day ? at(day) : null, arrows: arrows.length };
+  }, want, d);
+  for (let i = 0; i < 14; i++) {
+    const p = await look();
+    if (!p) throw new ReelError(`${who}’s calendar wasn’t found. Nothing was pressed.`);
+    if (p.on) {
+      if (!p.day) throw new ReelError(`${who}’s calendar shows ${p.month}, but day ${d} can’t be picked. Nothing was pressed.`);
+      await t.clickAt(p.day); await sleep(900);
+      return;
+    }
+    if (!p.next) throw new ReelError(`${who}’s calendar shows ${p.month} and has no arrow towards ${want} (${p.arrows} buttons beside it). Nothing was pressed.`);
+    await t.clickAt(p.next); await sleep(800);
+  }
+  throw new ReelError(`${who}’s calendar didn’t reach ${want}. Nothing was pressed.`);
+}
+
 // ---------- the three platforms ----------
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -324,15 +373,7 @@ async function instagram(t: Tab, j: Job): Promise<Posted> {
     if (!cur) throw new ReelError('Instagram’s date field wasn’t found.');
     await t.click('[role=button],button', { text: cur, within: '[role=dialog]' });
     await sleep(900);
-    const month = `${MONTHS[j.at.m - 1]} ${j.at.y}`;
-    // The calendar behind the window shows a month too: only the picker's own heading with its weekdays counts.
-    for (let i = 0; i < 3; i++) {
-      const p = await t.ev((month: string) => { const h = [...document.querySelectorAll<HTMLElement>('span,div')].filter((e) => e.children.length === 0 && /^[A-Z][a-z]+ \d{4}$/.test((e.innerText ?? '').trim()) && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().width < 260).pop(); if (!h) return null; const r = h.getBoundingClientRect(), row = h.parentElement!; const nx = [...row.querySelectorAll('button,[role=button]')].pop()?.getBoundingClientRect(); return { on: (h.innerText ?? '').trim() === month, nx: nx ? { x: nx.x + nx.width / 2, y: nx.y + nx.height / 2 } : { x: r.x + r.width + 90, y: r.y + r.height / 2 } }; }, month);
-      if (!p || p.on) break;
-      await t.clickAt(p.nx); await sleep(700);
-    }
-    await t.click('button', { text: String(j.at.d), last: true, scroll: false, what: `Day ${j.at.d}` });
-    await sleep(900);
+    await calendarPick(t, j.at.y, j.at.m, j.at.d, 'Instagram');
   }
   for (const [l, k] of [['Hours', String(h12).padStart(2, '0')], ['Minutes', j.at.mm], ['AM PM', ap[0]]] as const) { await t.click(`[role=dialog] input[aria-label="${l}"]`); await t.typeKeys(k); await sleep(400); }
   const b = await t.ev(() => { const g = (l: string) => { const i = document.querySelector<HTMLInputElement>(`[role=dialog] input[aria-label="${l}"]`); return i ? i.getAttribute('aria-valuetext') || i.getAttribute('aria-valuenow') || i.value : null; }; return { h: g('Hours'), m: g('Minutes'), ap: g('AM PM'), cap: document.querySelector<HTMLElement>('[role=dialog] [contenteditable="true"]')?.innerText ?? '' }; });
@@ -402,10 +443,7 @@ async function facebook(t: Tab, j: Job): Promise<Posted> {
   await t.click('span,div,[role=button]', { text: 'Schedule', scroll: false });
   await sleep(1500);
   await t.click('input[placeholder="dd/mm/yyyy"]'); await sleep(900);
-  const month = `${MONTHS[j.at.m - 1]} ${j.at.y}`;
-  for (let i = 0; i < 3 && !await t.ev((m: string) => document.body.innerText.includes(m), month); i++) { const nx = await t.spot('[aria-label*="next" i]', { last: true, scroll: false }); if (!nx) break; await t.clickAt(nx); await sleep(700); }
-  await t.click('[role=gridcell],td,[role=button],span,div', { text: String(j.at.d), last: true, scroll: false, what: `Day ${j.at.d}` });
-  await sleep(900);
+  await calendarPick(t, j.at.y, j.at.m, j.at.d, 'Facebook');
   for (const [l, k] of [['hours', j.at.hh], ['minutes', j.at.mm]] as const) { await t.click(`input[aria-label="${l}"]`); await t.typeKeys(k); await sleep(300); }
   const so = await t.spot('span,div', { text: 'Scheduling options' }); if (so) await t.clickAt({ x: so.x + 320, y: so.y });
   const f = await t.ev(() => { const v = (l: string) => { const i = document.querySelector<HTMLInputElement>(`input[aria-label="${l}"]`); return i ? i.value || i.getAttribute('aria-valuetext') || i.getAttribute('aria-valuenow') || i.placeholder || '' : ''; }; const box = document.querySelector('input[aria-label="hours"]')?.closest('div')?.parentElement?.parentElement; return { d: document.querySelector<HTMLInputElement>('input[placeholder="dd/mm/yyyy"]')?.value ?? '', h: v('hours'), m: v('minutes'), near: (box?.innerText ?? '').replace(/\s+/g, ' '), tz: /Asia\/(Kolkata|Calcutta)/.test(document.body.innerText) }; });
@@ -660,4 +698,18 @@ export async function postAll(ep: Episode, list: Platform[], o: { signal: AbortS
       if (o.signal.aborted) break;
     }
   } finally { busy = false; await closeBrowser(); }
+}
+
+/** A series' accounts, as the owner types them in (any can stay empty until the series launches). */
+export function setAccounts(a: { instagram?: string; facebookPage?: string; facebookAsset?: string; facebookBusiness?: string; youtubeChannel?: string; youtubeHandle?: string }): Accounts {
+  const t = (v: unknown, n: number) => String(v ?? '').trim().slice(0, n);
+  const ig = t(a.instagram, 31).replace(/^@+/, ''), page = t(a.facebookPage, 100), asset = t(a.facebookAsset, 25), biz = t(a.facebookBusiness, 25), ch = t(a.youtubeChannel, 40), yh = t(a.youtubeHandle, 40).replace(/^@+/, '');
+  if (ig && !/^[A-Za-z0-9._]{1,30}$/.test(ig)) throw new ReelError('An Instagram handle is letters, numbers, dots and underscores.');
+  if ((asset && !/^\d{5,25}$/.test(asset)) || (biz && !/^\d{5,25}$/.test(biz))) throw new ReelError('The Facebook Page and business ids are numbers, from the Page’s Meta Business Suite link.');
+  if ((page || asset || biz) && !(page && asset && biz)) throw new ReelError('The Facebook Page needs its name and both ids together.');
+  if (ch && !/^UC[\w-]{20,24}$/.test(ch)) throw new ReelError('A YouTube channel id starts with UC, from the channel’s Studio link.');
+  const out: Accounts = { ...(ig ? { instagram: { handle: ig } } : {}), ...(page ? { facebook: { page, assetId: asset, businessId: biz } } : {}), ...(ch ? { youtube: { channelId: ch, ...(yh ? { handle: yh } : {}) } } : {}) };
+  fs.mkdirSync(seriesDir(), { recursive: true });
+  fs.writeFileSync(path.join(seriesDir(), 'posting.json'), JSON.stringify(out, null, 2), { mode: 0o600 });
+  return out;
 }

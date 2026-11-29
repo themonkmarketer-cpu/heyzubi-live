@@ -70,6 +70,10 @@ export interface Comment { id: string; at: number; text: string; part?: number; 
 export interface LedgerRow { at: number; what: string; provider: string; model?: string; task?: string; usd: number; estimate?: number; state: string; credits?: number }
 
 export interface Episode {
+  /** The series it belongs to; none = Leo's 24-Hour Fix (every episode made before there were more). */
+  series?: string;
+  /** Autopilot: inside this range of steps Zubi answers every question itself, and stops only at the end or at a blocker. */
+  autopilot?: { on: boolean; from: string; to: string; dry: boolean; startedAt: number; endedAt?: number; result?: string; tries: Record<string, number>; scheduled?: boolean };
   id: string; num: number; title: string; createdAt: number; updatedAt: number;
   capUsd: number; auto: boolean; archived?: boolean;
   stages: Record<StageId, StageState>;

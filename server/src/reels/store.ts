@@ -1,5 +1,6 @@
 // Episodes (one JSON document each) and the series they belong to. The series itself (its bible, cast, voices, music,
 // sounds, past episodes) is the owner's own material: a private folder beside the database, never in the code.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, now } from '../db.js';
@@ -19,10 +20,22 @@ CREATE INDEX IF NOT EXISTS reel_events_ep ON reel_events(episode_id, id);`);
 export class ReelError extends Error {}
 
 export const socialDir = () => process.env.HQ_SOCIAL_DIR || path.join(path.dirname(env.dbPath), 'social');
-export const seriesDir = () => path.join(socialDir(), 'series');
-export const epDir = (num: number) => path.join(socialDir(), 'episodes', `ep${String(num).padStart(2, '0')}`);
+// ---------- which series ----------
+// A series is one show for one set of accounts: its own cast, voices, rules, look, music, captions, posting times,
+// history and accounts. Leo's 24-Hour Fix is the first and keeps the folders it always had (social/series,
+// social/episodes, the posting profile); a new one lives in social/shows/<id>/series and social/shows/<id>/episodes.
+// Every request, stage and posting run works inside one series; anything without one is Leo's.
+export const DEFAULT_SERIES = 'leo';
+const seriesCtx = new AsyncLocalStorage<string>();
+export const currentSeries = (): string => seriesCtx.getStore() ?? DEFAULT_SERIES;
+export const inSeries = <T>(id: string, fn: () => T): T => seriesCtx.run(id || DEFAULT_SERIES, fn);
+export const seriesOf = (ep: { series?: string }): string => ep.series || DEFAULT_SERIES;
+export const showDir = (id: string) => path.join(socialDir(), 'shows', id);
+export const seriesDirOf = (id: string) => (id === DEFAULT_SERIES ? path.join(socialDir(), 'series') : path.join(showDir(id), 'series'));
+export const seriesDir = () => seriesDirOf(currentSeries());
+export const epDir = (num: number, sid = currentSeries()) => path.join(sid === DEFAULT_SERIES ? socialDir() : showDir(sid), 'episodes', `ep${String(num).padStart(2, '0')}`);
 /** A file inside an episode's folder, as the app knows it ("renders/part1-v1.mp4"). */
-export const epFile = (ep: Episode, rel: string) => path.join(epDir(ep.num), rel);
+export const epFile = (ep: Episode, rel: string) => path.join(epDir(ep.num, seriesOf(ep)), rel);
 export function ensureDir(f: string) { fs.mkdirSync(path.dirname(f), { recursive: true }); return f; }
 
 const readJson = <T>(f: string, fallback: T): T => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) as T; } catch { return fallback; } };
@@ -74,7 +87,7 @@ const blankStages = () => Object.fromEntries(STAGES.map((s, i) => [s, { status: 
 
 export function newEpisode(userId: string, o: { num: number; brief: string; hookStyle: string; capUsd: number }): Episode {
   const ep: Episode = {
-    id: newId('reel'), num: o.num, title: `Episode ${o.num}`, createdAt: now(), updatedAt: now(), capUsd: o.capUsd, auto: true,
+    id: newId('reel'), series: currentSeries(), num: o.num, title: `Episode ${o.num}`, createdAt: now(), updatedAt: now(), capUsd: o.capUsd, auto: true,
     stages: blankStages(), ledger: [],
     story: { brief: o.brief, hookStyle: o.hookStyle, options: [], picked: null }, script: null, checks: [], cast: [], screens: [], storyboard: null,
     render: { parts: [{ versions: [], picked: null }, { versions: [], picked: null }], provider: 'topview' }, review: [null, null],
@@ -82,7 +95,7 @@ export function newEpisode(userId: string, o: { num: number; brief: string; hook
     cover: { candidates: [], picked: null }, pack: null, schedule: { method: null, results: {} },
   };
   db.prepare('INSERT INTO reel_episodes(id,user_id,num,data,created_at,updated_at) VALUES (?,?,?,?,?,?)').run(ep.id, userId, ep.num, JSON.stringify(ep), now(), now());
-  fs.mkdirSync(epDir(ep.num), { recursive: true });
+  fs.mkdirSync(epDir(ep.num, seriesOf(ep)), { recursive: true });
   return ep;
 }
 
@@ -92,8 +105,12 @@ export function getEpisode(id: string): Episode | null {
   const r = db.prepare('SELECT data FROM reel_episodes WHERE id=?').get(id);
   return r ? parse(r) : null;
 }
-export const listEpisodes = (userId: string): Episode[] => (db.prepare('SELECT data FROM reel_episodes WHERE user_id=? ORDER BY num DESC, created_at DESC').all(userId) as any[]).map(parse);
+/** This person's episodes of the series being worked in. */
+export const listEpisodes = (userId: string): Episode[] => (db.prepare('SELECT data FROM reel_episodes WHERE user_id=? ORDER BY num DESC, created_at DESC').all(userId) as any[]).map(parse).filter((e) => seriesOf(e) === currentSeries());
+/** Every episode of every series (for the jobs that look after all of them). */
 export const allEpisodes = (): Episode[] => (db.prepare('SELECT data FROM reel_episodes').all() as any[]).map(parse);
+/** Every episode of the series being worked in. */
+export const seriesEpisodes = (): Episode[] => allEpisodes().filter((e) => seriesOf(e) === currentSeries());
 
 /** Change an episode: always read fresh, changed and written in one step, so a running stage and a click never undo each other. */
 export function patch(id: string, fn: (ep: Episode) => void): Episode {
@@ -159,4 +176,96 @@ export function blockSlot(at: string, why: string | null) {
   if (why) all[at] = why.slice(0, 60); else delete all[at];
   fs.mkdirSync(socialDir(), { recursive: true });
   fs.writeFileSync(f, JSON.stringify(all));
+}
+
+// ---------- the series list and setting one up ----------
+export interface Show { id: string; name: string; handle: string; createdAt: number; archived?: boolean; from?: string; language?: string; niche?: string }
+const SHOWS = () => path.join(socialDir(), 'shows.json');
+const savedShows = (): Show[] => readJson<{ list: Show[] }>(SHOWS(), { list: [] }).list.filter((s) => s && s.id && s.id !== DEFAULT_SERIES);
+function writeShows(list: Show[]) { ensureDir(SHOWS()); fs.writeFileSync(SHOWS(), JSON.stringify({ list }, null, 2)); }
+/** Leo's series first (its name and handle from its own series.json), then the ones added in the app. */
+export function shows(): Show[] {
+  const s = readJson<Partial<Series> | null>(path.join(seriesDirOf(DEFAULT_SERIES), 'series.json'), null);
+  return [{ id: DEFAULT_SERIES, name: s?.name || 'Leo’s 24-Hour Fix', handle: s?.handle || '', createdAt: 0 }, ...savedShows()];
+}
+export const showExists = (id: string) => shows().some((s) => s.id === id);
+/** Folders a series can be brought in from: social/import/<folder>, in the same shape as a series folder. */
+export const importDir = () => path.join(socialDir(), 'import');
+export const importable = (): string[] => { try { return fs.readdirSync(importDir(), { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => d.name); } catch { return []; } };
+/** What isn't copied into a new series: the accounts, the landing pages, the YouTube comments, old covers and backups. */
+const COPY_SKIP = /^(posting\.json|pages|youtube-comments\.json|covers|.*\.bak.*)$/;
+const slug = (t: string) => t.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'series';
+const cleanHandle = (h: string) => { const v = String(h ?? '').trim().replace(/^@+/, ''); if (v && !/^[A-Za-z0-9._]{1,30}$/.test(v)) throw new ReelError('A handle is letters, numbers, dots and underscores, like @mybrand.'); return v ? `@${v}` : ''; };
+export function createShow(o: { name: string; handle?: string; how: 'copy' | 'blank' | 'import'; from?: string; folder?: string; language?: string; niche?: string }): Show {
+  const name = String(o.name ?? '').trim().slice(0, 80);
+  if (name.length < 2) throw new ReelError('Give the series a name.');
+  const handle = cleanHandle(o.handle ?? '');
+  let id = slug(name);
+  if (id === DEFAULT_SERIES || showExists(id) || fs.existsSync(showDir(id))) { let n = 2; while (showExists(`${id}-${n}`) || fs.existsSync(showDir(`${id}-${n}`))) n++; id = `${id}-${n}`; }
+  const dir = seriesDirOf(id);
+  let from = 'blank';
+  if (o.how === 'copy') {
+    const src = String(o.from ?? DEFAULT_SERIES);
+    if (!showExists(src)) throw new ReelError('There is no such series to copy.');
+    const sdir = seriesDirOf(src);
+    if (!fs.existsSync(path.join(sdir, 'series.json'))) throw new ReelError('That series has nothing to copy yet.');
+    fs.cpSync(sdir, dir, { recursive: true, filter: (p) => { const top = path.relative(sdir, p).split(path.sep)[0]; return !top || !COPY_SKIP.test(top); } });
+    const f = path.join(dir, 'series.json'), s = JSON.parse(fs.readFileSync(f, 'utf8'));
+    Object.assign(s, { name, handle, history: [], pages: {}, youtubePlaylist: '', updatedAt: new Date().toISOString() });
+    fs.writeFileSync(f, JSON.stringify(s, null, 2));
+    from = `copy:${src}`;
+  } else if (o.how === 'import') {
+    const folder = String(o.folder ?? '');
+    if (!importable().includes(folder)) throw new ReelError(`Put the folder in ${importDir()} on the box first.`);
+    fs.cpSync(path.join(importDir(), folder), dir, { recursive: true, filter: (p) => !/(^|[\\/])posting\.json$/.test(p) });
+    from = `import:${folder}`;
+  } else fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(showDir(id), 'episodes'), { recursive: true });
+  const show: Show = { id, name, handle, createdAt: now(), from, ...(o.language ? { language: String(o.language).slice(0, 40) } : {}), ...(o.niche ? { niche: String(o.niche).slice(0, 120) } : {}) };
+  writeShows([...savedShows(), show]);
+  return show;
+}
+/** Leo's series is changed in its own files, never here. */
+export function updateShow(id: string, p: { name?: string; handle?: string; archived?: boolean }): Show {
+  if (id === DEFAULT_SERIES) throw new ReelError('Leo’s series is kept as it is.');
+  const list = savedShows(), s = list.find((x) => x.id === id);
+  if (!s) throw new ReelError('There is no such series.');
+  if (p.name !== undefined) { const n = String(p.name).trim().slice(0, 80); if (n.length < 2) throw new ReelError('Give the series a name.'); s.name = n; }
+  if (p.handle !== undefined) s.handle = cleanHandle(p.handle);
+  if (p.archived !== undefined) s.archived = !!p.archived;
+  writeShows(list);
+  // The series' own file says the same, so captions and pages use it.
+  const f = path.join(seriesDirOf(id), 'series.json');
+  if (fs.existsSync(f)) { const j = JSON.parse(fs.readFileSync(f, 'utf8')); j.name = s.name; j.handle = s.handle; fs.writeFileSync(f, JSON.stringify(j, null, 2)); }
+  return s;
+}
+/** What a series still needs before an episode can be made, and what it needs before it can post. */
+export function setupOf(id: string): { key: string; label: string; done: boolean; optional?: boolean; note: string }[] {
+  const dir = seriesDirOf(id), has = (f: string) => fs.existsSync(path.join(dir, f));
+  const s = readJson<Partial<Series> | null>(path.join(dir, 'series.json'), null);
+  const acc = readJson<Record<string, any>>(path.join(dir, 'posting.json'), {});
+  return [
+    { key: 'show', label: 'Show details', done: !!s, note: 'series.json: the name, handle, look and caption lines' },
+    { key: 'rules', label: 'Story rules', done: has('formula.json'), note: 'formula.json: who plays what, the beats, the fixed lines' },
+    { key: 'cast', label: 'Cast and voices', done: !!s?.cast?.length, note: s?.cast?.length ? `${s.cast.length} characters` : 'Characters with a picture and a voice' },
+    { key: 'look', label: 'Look', done: !!(s?.sheetStyle && s?.styleRefAsset), note: 'The drawing style and its reference picture' },
+    { key: 'music', label: 'Theme music', done: !!(s?.theme && has(s.theme)), note: 'The series’ own theme under every episode' },
+    { key: 'slots', label: 'Posting times', done: !!s?.slots?.length, note: s?.slots?.length ? s.slots.map((x) => x.time).join(', ') + ' IST' : 'When episodes go out' },
+    { key: 'accounts', label: 'Accounts', done: !!(acc.instagram?.handle || acc.facebook?.page || acc.youtube?.channelId), optional: true, note: 'Instagram, Facebook Page and YouTube: add them when the series launches' },
+  ];
+}
+
+/** A series started blank, filled later from another series or an import folder: only files it doesn't have are added. */
+export function fillShow(id: string, o: { how: 'copy' | 'import'; from?: string; folder?: string }): void {
+  if (id === DEFAULT_SERIES) throw new ReelError('Leo’s series is kept as it is.');
+  if (!savedShows().some((x) => x.id === id)) throw new ReelError('There is no such series.');
+  const dir = seriesDirOf(id);
+  let src = '';
+  if (o.how === 'copy') { const f = String(o.from ?? DEFAULT_SERIES); if (f === id || !showExists(f)) throw new ReelError('Pick another series to copy from.'); src = seriesDirOf(f); }
+  else { const folder = String(o.folder ?? ''); if (!importable().includes(folder)) throw new ReelError(`Put the folder in ${importDir()} on the box first.`); src = path.join(importDir(), folder); }
+  if (!fs.existsSync(src)) throw new ReelError('That has nothing to copy yet.');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.cpSync(src, dir, { recursive: true, force: false, errorOnExist: false, filter: (p) => { const top = path.relative(src, p).split(path.sep)[0]; return !top || !COPY_SKIP.test(top); } });
+  const f = path.join(dir, 'series.json'), s = savedShows().find((x) => x.id === id)!;
+  if (fs.existsSync(f)) { const j = JSON.parse(fs.readFileSync(f, 'utf8')); if (o.how === 'copy') Object.assign(j, { history: [], pages: {}, youtubePlaylist: '' }); j.name = s.name; j.handle = s.handle; fs.writeFileSync(f, JSON.stringify(j, null, 2)); }
 }

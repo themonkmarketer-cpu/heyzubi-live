@@ -76,3 +76,9 @@
 .fx__card.is-sel { border-color: var(--color-primary); box-shadow: 0 0 0 1px var(--color-primary); } .fx__covers .is-sel { border-color: var(--color-primary); }
 /* Where this episode renders: TopView, kie.ai or Higgsfield. */
 .fx__prov { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 2px 0 10px; font-size: 13px; } .fx__prov > span { color: var(--color-text-secondary); } .fx__prov select { width: auto; min-width: 140px; } .fx__prov small { color: var(--color-text-tertiary); font-size: 12px; }
+
+/* Autopilot: the header control, its range picker, and the running chip. */
+.fx__auto { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 3px 4px 3px 10px; border-radius: 999px; background: var(--color-bg-tertiary); border: 1px solid var(--color-primary); color: var(--color-text-primary); white-space: nowrap; }
+.fx__autopop { width: 320px; padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; } .fx__autopop p { margin: 0; color: var(--color-text-secondary); font-size: 12.5px; line-height: 1.45; } .fx__autopop small { color: var(--color-text-tertiary); font-size: 12px; }
+.fx__autorow { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .fx__autorow label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--color-text-secondary); }
+.fx__autodry { display: flex; gap: 6px; align-items: center; font-size: 12.5px; }

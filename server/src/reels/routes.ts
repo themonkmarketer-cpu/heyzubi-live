@@ -14,14 +14,15 @@ import { enqueue } from '../agent/loop.js';
 import { giveToHermes } from '../engine.js';
 import { env } from '../env.js';
 import { packChecks } from './checks.js';
-import { accounts, browserOpen, closeBrowser, openForSignIn, openUrlForSignIn, PLATFORMS, postingBusy, signedIn, type Platform } from './poster.js';
+import { accounts, browserOpen, closeBrowser, openForSignIn, openUrlForSignIn, PLATFORMS, postingBusy, setAccounts, signedIn, type Platform } from './poster.js';
 import { genPrefs, GENS, hfLogin, hfStatus, kieCheck, setGenPrefs, tvCheck, ProviderError, type Gen } from './providers.js';
-import { chat, decide, editShot, send, stopChat, tidyLooks } from './agent.js';
+import { chat, decide, editShot, send, startAutopilot, stopAutopilot, stopChat, tidyLooks } from './agent.js';
 import { partFile } from './edit.js';
 import { grab } from './media.js';
 import { askSchedule, markSchedule } from './flow.js';
 import { openStudio, putBack, studioReady, studioState } from './studio.js';
 import { addCover, approve, blocked, changeCut, importPart, isRunning, left, pickVersion, quoteRender, quoteRetake, recheck, retake, revoice, shotTime, start, stop } from './stages.js';
+import { allEpisodes, createShow, currentSeries, fillShow, DEFAULT_SERIES, importable, importDir, inSeries, seriesOf, setupOf, showExists, shows, updateShow } from './store.js';
 import { blockSlot, deleteEpisode, epDir, epFile, events, formula, getEpisode, getKey, istToMs, listEpisodes, log, newEpisode, nextNum, ownerOf, patch, ReelError, series, seriesDir, seriesReady, setKey, slotLabel, slots, spent, type KeyName } from './store.js';
 import { STAGES, type Episode, type StageId } from './types.js';
 
@@ -30,6 +31,14 @@ socialApi.onError((e, c) => {
   if (e instanceof ReelError || e instanceof ProviderError) return c.json({ error: e.message }, 400);
   console.warn('[reels] request failed:', e);
   return c.json({ error: 'That didn’t work just now.' }, 500);
+});
+// Which series a request is about: an episode's own, otherwise the one picked in the app (the X-HQ-Series header, or
+// ?series= for pictures). Whatever the request starts (a stage, a chat, a posting run) stays in that series.
+socialApi.use('*', async (c, next) => {
+  const m = /\/episodes\/([^/?]+)/.exec(c.req.path), e = m ? getEpisode(decodeURIComponent(m[1])) : null;
+  let sid = e ? seriesOf(e) : c.req.header('x-hq-series') || c.req.query('series') || DEFAULT_SERIES;
+  if (!showExists(sid)) sid = DEFAULT_SERIES;
+  return inSeries(sid, () => next());
 });
 const body = async (c: Context): Promise<any> => (await c.req.json().catch(() => null)) ?? {};
 function mine(c: Context<AuthVars>): Episode {
@@ -54,6 +63,7 @@ socialApi.get('/', (c) => {
     ready, series: sr && { name: sr.name, handle: sr.handle, hookTypes: sr.hookTypes, assetsExpire: sr.assetsExpire, cast: sr.cast.map((x) => ({ key: x.key, name: x.name, about: x.about, image: x.image, look: x.castLine, voice: x.voice, role: x.key === formula().roles.hero ? 'hero' : x.key === formula().roles.closer ? 'closer' : '' })), voices: sr.voices.length },
     episodes: listEpisodes(u).map(brief), history: (sr?.history ?? []).map((h) => ({ num: h.num, title: h.title, trade: h.trade, aiEmployee: h.aiEmployee, slot: h.slot, usd: h.usd, status: h.status, cast: h.cast, hook: h.hook, cover: h.cover ?? null, links: h.links ?? {}, youtubeAt: h.youtubeAt ?? null, youtubeTitle: h.youtubeTitle ?? '', keyword: h.keyword ?? '', platforms: h.platforms ?? [], page: /^https:\/\//.test(h.page ?? '') ? h.page : '', pagePreview: h.pagePreview ?? null })),
     slots: ready ? slots(u, 10) : [], next: nextNum(u), keys: { topview: !!getKey('topview'), kie: !!getKey('kie') },
+    show: { id: currentSeries(), list: shows().filter((x) => !x.archived || x.id === currentSeries()).map((x) => ({ id: x.id, name: x.name, handle: x.handle, ready: inSeries(x.id, seriesReady) })), setup: setupOf(currentSeries()) },
   });
 });
 socialApi.get('/posting', (c) => c.json({ signedIn: signedIn(), open: browserOpen(), busy: postingBusy(), accounts: { instagram: accounts().instagram?.handle ?? null, facebook: accounts().facebook?.page ?? null, youtube: accounts().youtube ? 'your channel' : null } }));
@@ -81,6 +91,13 @@ socialApi.put('/gen', async (c) => {
   return c.json(setGenPrefs({ ...(b.pictures ? { pictures: b.pictures } : {}), ...(b.videos ? { videos: b.videos } : {}), ...(rate !== undefined ? { hfUsd: rate } : {}) }));
 });
 socialApi.post('/gen/higgsfield/login', async (c) => { await hfLogin(openUrlForSignIn); return c.json({ ok: true }); });
+// ---------- series: the list, a new one, its name and handle, its accounts ----------
+socialApi.get('/shows', (c) => c.json({ list: shows().map((x) => ({ ...x, ready: inSeries(x.id, seriesReady), episodes: allEpisodes().filter((e) => seriesOf(e) === x.id).length, setup: setupOf(x.id) })), importable: importable(), importDir: importDir() }));
+socialApi.post('/shows', async (c) => { const b = await body(c); const how = b.how === 'copy' || b.how === 'import' ? b.how : 'blank'; return c.json({ show: createShow({ name: STR(b.name, 80), handle: STR(b.handle, 40), how, from: STR(b.from, 40), folder: STR(b.folder, 80), language: STR(b.language, 40), niche: STR(b.niche, 120) }) }); });
+socialApi.patch('/shows/:sid', async (c) => { const b = await body(c); return c.json({ show: updateShow(c.req.param('sid'), { ...(b.name !== undefined ? { name: STR(b.name, 80) } : {}), ...(b.handle !== undefined ? { handle: STR(b.handle, 40) } : {}), ...(b.archived !== undefined ? { archived: !!b.archived } : {}) }) }); });
+socialApi.post('/shows/:sid/fill', async (c) => { const b = await body(c); fillShow(c.req.param('sid'), { how: b.how === 'import' ? 'import' : 'copy', from: STR(b.from, 40), folder: STR(b.folder, 80) }); return c.json({ ok: true }); });
+socialApi.get('/accounts', (c) => c.json({ series: currentSeries(), accounts: accounts() }));
+socialApi.put('/accounts', async (c) => { const b = await body(c); return c.json({ series: currentSeries(), accounts: setAccounts(b) }); });
 socialApi.post('/slots/block', async (c) => { const b = await body(c); if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(String(b.at))) throw new ReelError('No such slot.'); blockSlot(String(b.at), b.why ? String(b.why) : null); return c.json({ slots: slots(c.get('user').id, 10) }); });
 
 socialApi.post('/episodes', async (c) => {
@@ -93,6 +110,8 @@ socialApi.post('/episodes', async (c) => {
   { const v = genPrefs().videos; if (v !== 'topview') patch(e.id, (x) => { x.render.provider = v; }); }
   log(e.id, null, 'info', `Episode ${num} started`);
   await start(e.id, 'story');
+  // Full autopilot from the New episode window: Story → Schedule (or a test schedule) with no stops.
+  if (b.autopilot && typeof b.autopilot === 'object') await startAutopilot(e.id, { from: 'story', to: 'schedule', dry: b.autopilot.dry === true }).catch((err) => log(e.id, null, 'error', `Autopilot didn’t start: ${(err as Error).message}`));
   return c.json({ episode: full(getEpisode(e.id)!) });
 });
 socialApi.get('/episodes/:id', (c) => c.json({ episode: full(mine(c)), slots: slots(c.get('user').id, 12, c.req.param('id')) }));
@@ -101,7 +120,7 @@ socialApi.delete('/episodes/:id', async (c) => {
   if (isRunning(e.id)) throw new ReelError('Stop the running stage first.');
   if (c.req.query('confirm') !== String(e.num)) throw new ReelError('Not confirmed.');
   deleteEpisode(e.id);
-  fs.rmSync(epDir(e.num), { recursive: true, force: true });
+  fs.rmSync(epDir(e.num, seriesOf(e)), { recursive: true, force: true });
   return c.json({ ok: true });
 });
 socialApi.post('/episodes/:id/archive', async (c) => { const e = mine(c); const on = !!(await body(c)).on; patch(e.id, (x) => { x.archived = on; }); return c.json({ ok: true }); });
@@ -171,7 +190,7 @@ socialApi.get('/episodes/:id/still', async (c) => {
   const rv = e.review[part - 1], s = e.script!.parts[part - 1].shots, a = rv ? rv.shotStarts[i] / rv.fps : s[i].start, b = rv ? (rv.shotStarts[i + 1] ?? rv.frames) / rv.fps : s[i].end;
   const rel = `stills/p${part}s${n}-v${re?.v ?? v.v}-${re ? 'r' : Math.round(a * 100)}.jpg`, f = epFile(e, rel);
   if (!fs.existsSync(f)) await grab(epFile(e, re ? re.file! : v.file), re ? Math.max(0.3, (b - a) / 2) : a + (b - a) * 0.45, f);
-  return serve(c, epDir(e.num), rel);
+  return serve(c, epDir(e.num, seriesOf(e)), rel);
 });
 socialApi.patch('/episodes/:id/shot', async (c) => { const e = mine(c), b = await body(c); editShot(e.id, Number(b.part) === 2 ? 2 : 1, Number(b.shot), b.set && typeof b.set === 'object' ? b.set : {}); return c.json({ episode: full(getEpisode(e.id)!) }); });
 socialApi.post('/episodes/:id/shot/time', async (c) => { const e = mine(c), b = await body(c); shotTime(e.id, Number(b.part) === 2 ? 2 : 1, Number(b.shot), Number(b.end)); return c.json({ episode: full(getEpisode(e.id)!) }); });
@@ -195,6 +214,8 @@ socialApi.post('/episodes/:id/render/quote', async (c) => { const e = mine(c), w
 socialApi.post('/episodes/:id/retake/quote', async (c) => { const e = mine(c), b = await body(c); return c.json(await quoteRetake(e.id, Number(b.part) === 2 ? 2 : 1, b.shot ? Number(b.shot) : undefined, STR(b.note, 500))); });
 socialApi.post('/episodes/:id/retake', async (c) => { const e = mine(c), b = await body(c); await retake(e.id, { part: Number(b.part) === 2 ? 2 : 1, shot: b.shot ? Number(b.shot) : undefined, note: STR(b.note, 500), confirmUsd: Number(b.confirmUsd) }); return c.json({ episode: full(getEpisode(e.id)!) }); });
 socialApi.post('/episodes/:id/version', async (c) => { const e = mine(c), b = await body(c); if (isRunning(e.id)) throw new ReelError('Wait for the running stage to finish.'); pickVersion(e.id, Number(b.part) === 2 ? 2 : 1, Number(b.v)); return c.json({ episode: full(getEpisode(e.id)!) }); });
+socialApi.post('/episodes/:id/autopilot', async (c) => { const e = mine(c), b = await body(c); const said = await startAutopilot(e.id, { from: STR(b.from, 20), to: STR(b.to, 20), dry: b.dry === true }); return c.json({ said, episode: full(getEpisode(e.id)!) }); });
+socialApi.post('/episodes/:id/autopilot/stop', (c) => { const e = mine(c); stopAutopilot(e.id); return c.json({ episode: full(getEpisode(e.id)!) }); });
 socialApi.post('/episodes/:id/provider', async (c) => { const e = mine(c), b = await body(c); patch(e.id, (x) => { x.render.provider = b.provider === 'kie' || b.provider === 'higgsfield' ? b.provider : 'topview'; }); return c.json({ episode: full(getEpisode(e.id)!) }); });
 const CLIP_MAX = 200 * 1024 * 1024;
 socialApi.put('/episodes/:id/import/:part', async (c) => {
@@ -266,7 +287,7 @@ socialApi.post('/episodes/:id/schedule/mark', async (c) => {
 /** For the team member's tool: by episode number, only while it was asked to schedule it. */
 export function reportSchedule(num: number, platform: string, status: string, link: string, note: string): string {
   const zubi = primaryBotId(), owner = zubi ? getBotRow(zubi)?.user_id : null;
-  const e = owner ? listEpisodes(owner).find((x) => x.num === num) : null;
+  const e = owner ? allEpisodes().find((x) => x.num === num && ownerOf(x.id) === owner && x.schedule.method === 'zubi' && !!x.schedule.results[platform]) ?? null : null;
   if (!e || e.schedule.method !== 'zubi' || !e.schedule.results[platform]) return 'No episode with that number is waiting to be scheduled by you on that platform.';
   try { markSchedule(e.id, platform, status, link, note, 'Zubi'); return 'Noted in Reels Factory.'; } catch (err) { return (err as Error).message; }
 }
@@ -286,5 +307,5 @@ function serve(c: Context, root: string, rel: string) {
   }
   return c.body(Readable.toWeb(fs.createReadStream(f)) as any, 200, { ...h, 'Content-Length': String(size) });
 }
-socialApi.get('/episodes/:id/file', (c) => { const e = mine(c); return serve(c, epDir(e.num), c.req.query('path') ?? ''); });
+socialApi.get('/episodes/:id/file', (c) => { const e = mine(c); return serve(c, epDir(e.num, seriesOf(e)), c.req.query('path') ?? ''); });
 socialApi.get('/series/file', (c) => { const p = c.req.query('path') ?? ''; if (!/^(cast|voices|sfx|music|covers|pages)\/[\w.-]+$/.test(p) || p.includes('..')) return c.json({ error: 'not found' }, 404); return serve(c, seriesDir(), p); });

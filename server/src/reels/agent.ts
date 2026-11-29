@@ -8,13 +8,13 @@ import { engineFor, primaryBotId } from '../engine.js';
 import { genFile } from '../generations.js';
 import { hub } from '../lib/hub.js';
 import { getBotRow } from '../store.js';
-import { packChecks } from './checks.js';
+import { musts, packChecks } from './checks.js';
 import { partFile } from './edit.js';
 import { voiceDrift } from './checks.js';
 import { probe, py } from './media.js';
 import { buildScreens } from './screens.js';
 import { addCover, approve, blocked, changeCut, isRunning, left, mouthCheck, pickVersion, quoteRender, quoteRetake, rebuildPrompts, recheck, retake, revoice, start, stop } from './stages.js';
-import { ensureDir, epFile, events, getEpisode, log, ownerOf, patch, ReelError, series, seriesDir, slots, spent } from './store.js';
+import { ensureDir, epFile, events, getEpisode, inSeries, seriesOf, log, ownerOf, patch, ReelError, series, seriesDir, slots, spent } from './store.js';
 import { STAGES, type Episode, type StageId } from './types.js';
 import { studioReady, studioState } from './studio.js';
 import { askJson } from './writer.js';
@@ -25,7 +25,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS reel_chat (
 CREATE INDEX IF NOT EXISTS reel_chat_ep ON reel_chat(episode_id, id);`);
 if (!(db.prepare('PRAGMA table_info(reel_chat)').all() as any[]).some((c) => c.name === 'talk')) db.exec('ALTER TABLE reel_chat ADD COLUMN talk INTEGER NOT NULL DEFAULT 1');
 
-import { agreed, askSchedule, askSignIn, carryOut, ensureAsk, GATES, markSchedule, readReply, setConversing, setPost, settle, type Ask } from './flow.js';
+import { agreed, askSchedule, askSignIn, carryOut, ensureAsk, GATES, markSchedule, readReply, setAuto, setConversing, setPost, settle, type Ask } from './flow.js';
 /** Something the owner can say yes or no to, in this window. */
 export type Proposal = Ask;
 interface Data { /** A step that started by itself: one quiet line. */ step?: boolean; did?: string[]; /** What was tried and could not be done. */ no?: string[]; tokens?: number; images?: string[]; proposals?: Proposal[]; error?: boolean }
@@ -47,6 +47,7 @@ setPost((id, text, { once, ...data } = {}) => {
   add(id, thread(id), 'agent', text, data);
 });
 setConversing((id) => working.has(id));
+setAuto((id, stage, what) => { void autoStep(id, stage, what); });
 function retire(id: string, all = false) {
   for (const r of rows(id, thread(id), 60)) {
     if (!r.data.proposals?.some((p) => p.state === 'open' && (all || GATES.includes(p.kind as any)))) continue;
@@ -379,6 +380,7 @@ async function quick(id: string, text: string): Promise<boolean> {
     }
   }
   if (t === 'stop' && isRunning(id)) { stop(id); say('Stopping.'); return true; }
+  if (/^(stop|turn off|end) (the )?auto ?pilot$/.test(t)) { try { stopAutopilot(id); } catch (err) { say((err as Error).message, { error: true }); } return true; }
   const lim = /^(?:set |raise |change )?(?:the |my )?(?:limit|budget|cap)(?: to| of|:)?\s*\$?\s*(\d+(?:\.\d+)?)(?: dollars?)?$/.exec(t);
   if (lim) { try { say(setLimit(id, Number(lim[1]))); } catch (err) { say((err as Error).message, { error: true }); } return true; }
   const sign = /^(?:please )?(?:sign|log|link) ?in(?: to)?(?: (?:the )?(instagram|facebook|youtube|whatsapp))?$/.exec(t);
@@ -409,7 +411,7 @@ const tooLong = (id: string) => { const c = getEpisode(id)!.storyboard?.chars ??
 export function resumeChats() {
   for (const r of db.prepare("SELECT episode_id, talk, id, at, role FROM reel_chat WHERE id IN (SELECT MAX(id) FROM reel_chat GROUP BY episode_id)").all() as any[]) {
     if (r.role !== 'you' || now() - Number(r.at) > 2 * 3600_000 || working.has(r.episode_id) || !getEpisode(r.episode_id)) continue;
-    begin(r.episode_id, Number(r.talk), true);
+    inSeries(seriesOf(getEpisode(r.episode_id)!), () => begin(r.episode_id, Number(r.talk), true));
   }
 }
 /** The owner wrote something. Answers at once; the work goes on and shows up in the chat. */
@@ -538,4 +540,152 @@ export async function decide(id: string, msg: number, i: number, yes: boolean): 
 export function tidyLooks(e: Episode) {
   const d = epFile(e, 'chat');
   try { const f = fs.readdirSync(d).filter((x) => /^look-\d+-\d+\.jpg$/.test(x)).sort(); for (const x of f.slice(0, Math.max(0, f.length - 40))) fs.unlinkSync(path.join(d, x)); } catch { /* none yet */ }
+}
+
+// ---------- autopilot: inside a range of steps, Zubi answers every question itself ----------
+// The owner picks where it starts and where it ends (Story → Schedule is the whole episode). Each question in that range
+// is answered the way a reply would be (settleAsk): the story and the cover are picked by looking at them, everything else
+// is approved, the render only within the episode's own limit, the AI Employee left unconfirmed (never claimed for the
+// owner). A step that stops is tried twice. It stops by itself at the end of the range, or at something only the owner
+// can fix (a price above the limit, no price, a posting browser that isn't signed in), and says why in the Zubi window.
+export type AutoTab = 'story' | 'script' | 'cast' | 'screens' | 'storyboard' | 'render' | 'cover' | 'schedule';
+export const AUTO_TABS: AutoTab[] = ['story', 'script', 'cast', 'screens', 'storyboard', 'render', 'cover', 'schedule'];
+const AUTO_NAME: Record<AutoTab, string> = { story: 'Story', script: 'Script', cast: 'Cast', screens: 'Screens', storyboard: 'Storyboard', render: 'Render', cover: 'Cover', schedule: 'Schedule' };
+const TAB_OF: Record<StageId, number> = { story: 0, script: 1, cast: 2, screens: 3, storyboard: 4, render: 5, review: 5, edit: 5, cover: 6, package: 6, schedule: 7 };
+/** The step each answer sets going. */
+const LEADS: Record<string, number> = { story: 1, script: 2, cast: 3, storyboard: 5, cut: 6, cover: 6, captions: 7, schedule: 7 };
+const GATE_STAGE: Record<string, StageId> = { story: 'story', script: 'script', cast: 'cast', storyboard: 'storyboard', cut: 'edit', cover: 'cover', captions: 'package', schedule: 'schedule' };
+const STAGE_NAME: Partial<Record<StageId, string>> = { review: 'The check of the parts', edit: 'The cut', package: 'Captions' };
+const autoStageName = (s: StageId) => STAGE_NAME[s] ?? AUTO_NAME[AUTO_TABS[TAB_OF[s]]];
+const autoSay = (id: string, m: string, o: { step?: boolean; error?: boolean } = {}) => add(id, thread(id), 'agent', `**Autopilot:** ${m}`, o);
+function autoEnd(id: string, why: string, error = false) {
+  patch(id, (x) => { if (x.autopilot) { x.autopilot.on = false; x.autopilot.endedAt = now(); x.autopilot.result = why; } });
+  autoSay(id, why, { error });
+}
+const autoBusy = new Set<string>();
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function pickStory(e: Episode): Promise<{ pick: number; why: string }> {
+  try {
+    const r = await askJson<{ pick: number; why: string }>({
+      instructions: 'You pick the strongest of four story ideas for a short cartoon reel about a small business. Judge only what is written: the hook (the first line must stop the scroll in two seconds and name a concrete loss), a clear money or customer loss, an AI Employee that believably fixes it without claiming more than it does, and an odd visual detail that is funny. Never pick one that promises something the AI Employee cannot do.',
+      prompt: `${e.story.options.map((o, i) => `${i + 1}. ${o.title} (${o.trade}). Hook: “${o.hookLine}” (${o.hookSpeaker}). Then: “${o.secondLine}” (${o.secondSpeaker}). Problem: ${o.problem} Odd detail: ${o.unexpected} AI Employee: ${o.aiEmployee}.`).join('\n')}\nJSON: {"pick": 1 to ${e.story.options.length}, "why": "under 20 words"}`,
+      check: (v) => (Number.isInteger(v?.pick) && v.pick >= 1 && v.pick <= e.story.options.length ? [] : ['pick must be one of the numbers']), tries: 2, minutes: 3,
+    });
+    return { pick: r.pick, why: String(r.why ?? '').slice(0, 160) };
+  } catch { return { pick: 1, why: 'The first one: the pick by looking didn’t answer.' }; }
+}
+async function pickCover(e: Episode): Promise<{ pick: number; why: string }> {
+  const list = e.cover.candidates.slice(0, 8);
+  try {
+    const r = await askJson<{ pick: number; why: string }>({
+      instructions: 'You pick the cover frame for an Instagram reel. The best cover shows one face clearly with a strong, readable emotion, is sharp (no motion blur, eyes open, mouth not mid-word in an ugly shape), reads at a small size, and matches the story. Avoid frames with captions or text across the face.',
+      images: list.map((c, i) => ({ label: `Frame ${i + 1} (${c.t.toFixed(1)} s)`, file: epFile(e, c.file) })),
+      prompt: `Episode “${e.title}”. Pick the best cover. JSON: {"pick": 1 to ${list.length}, "why": "under 20 words"}`,
+      check: (v) => (Number.isInteger(v?.pick) && v.pick >= 1 && v.pick <= list.length ? [] : ['pick must be one of the frame numbers']), tries: 2, minutes: 4,
+    });
+    return { pick: r.pick, why: String(r.why ?? '').slice(0, 160) };
+  } catch { return { pick: 1, why: 'The first frame: the pick by looking didn’t answer.' }; }
+}
+
+/** After a step has asked its question (or stopped): answer it, if the autopilot is on and it is inside the range. */
+async function autoStep(id: string, stage: StageId, what: 'needs' | 'failed') {
+  const e0 = getEpisode(id);
+  if (!e0?.autopilot?.on || autoBusy.has(id)) return;
+  autoBusy.add(id);
+  try {
+    const e = getEpisode(id)!, ap = e.autopilot!, from = AUTO_TABS.indexOf(ap.from as AutoTab), to = AUTO_TABS.indexOf(ap.to as AutoTab);
+    if (what === 'failed') {
+      const n = (ap.tries[stage] ?? 0) + 1;
+      if (n > 2) return autoEnd(id, `stopped. ${autoStageName(stage)} stopped twice: ${e.stages[stage].error ?? 'no reason given'}`, true);
+      patch(id, (x) => { x.autopilot!.tries[stage] = n; });
+      autoSay(id, `${autoStageName(stage)} stopped (${(e.stages[stage].error ?? 'no reason given').slice(0, 200)}). Trying again, ${n} of 2.`, { step: true });
+      await start(id, stage);
+      return;
+    }
+    if (stage === 'review') return; // it approves itself; the cut comes next
+    if (stage === 'storyboard' && musts(e.storyboard?.checks ?? []).length) {
+      if ((ap.tries['storyboard-fix'] ?? 0) >= 1) return autoEnd(id, `stopped. The storyboard still doesn’t pass: ${musts(e.storyboard!.checks).map((c) => c.label).join('; ')}`, true);
+      patch(id, (x) => { x.autopilot!.tries['storyboard-fix'] = 1; });
+      autoSay(id, 'The storyboard has a check that isn’t met; asking Zubi to fix it.', { step: true });
+      await send(id, 'Fix what the storyboard checks say is not met, then build the storyboard again. Do not ask me anything.');
+      return;
+    }
+    const g = (openAsks(id)[0] ?? []).find((x) => GATES.includes(x.ask.kind as any));
+    if (!g) {
+      if (stage === 'storyboard') { const q = e.storyboard?.quoteUsd ?? null; return autoEnd(id, q === null ? 'stopped. There is no price for the render (TopView has no key, or the provider gave none).' : `stopped. Rendering costs up to $${q.toFixed(2)}, more than the $${left(e).toFixed(2)} left of this episode’s limit. Raise the limit, then start the autopilot again.`, true); }
+      return;
+    }
+    const kind = g.ask.kind;
+    if (kind === 'again') return; // handled as "failed"
+    const lead = LEADS[kind] ?? 99;
+    if (lead > to) return autoEnd(id, `done. ${AUTO_NAME[ap.to as AutoTab]} is finished; the next step waits for you.`);
+    if (lead < from) return autoEnd(id, `stopped. This question comes before ${AUTO_NAME[ap.from as AutoTab]}.`, true);
+    if (kind === 'schedule') {
+      if (ap.scheduled) {
+        const n = (ap.tries.schedule ?? 0) + 1, off = Object.entries(e.schedule.results).filter(([, r]) => r.status === 'failed').map(([k, r]) => `${k} (${r.note ?? 'not done'})`);
+        if (n > 1 || !off.length) return autoEnd(id, off.length ? `stopped. Not scheduled: ${off.join('; ')}` : 'done.', !!off.length);
+        patch(id, (x) => { x.autopilot!.tries.schedule = n; });
+        autoSay(id, `Not scheduled yet: ${off.join('; ')}. Trying once more.`, { step: true });
+      }
+      patch(id, (x) => { x.autopilot!.scheduled = true; });
+      if (ap.dry) {
+        autoSay(id, askSchedule(id, 'Autopilot (test schedule)', true), { step: true });
+        void watchSchedule(id, true);
+        return;
+      }
+      autoSay(id, await settleAsk(id, g, { words: 'Autopilot' }), { step: true });
+      void watchSchedule(id, false);
+      return;
+    }
+    const o: { pick?: number; ai?: 'yes' | 'later'; words: string } = { words: 'Autopilot' };
+    if (kind === 'story') { const p = await pickStory(e); o.pick = p.pick; autoSay(id, `picked story ${p.pick}, “${e.story.options[p.pick - 1]?.title}”. ${p.why}`, { step: true }); }
+    if (kind === 'cover') { const p = await pickCover(e); o.pick = p.pick; autoSay(id, `picked cover ${p.pick}. ${p.why}`, { step: true }); }
+    if (kind === 'script') o.ai = 'later';
+    if (kind === 'cut' && musts(e.edit.checks).length) autoSay(id, `the cut misses ${musts(e.edit.checks).map((c) => c.label).join('; ')}; approving it anyway, as you asked for no stops.`, { step: true });
+    const said = await settleAsk(id, g, o);
+    autoSay(id, said || `${g.ask.label}: done.`, { step: true });
+  } catch (err) {
+    autoEnd(id, `stopped. ${(err as Error).message}`, true);
+  } finally { autoBusy.delete(id); }
+}
+/** After the schedule step: done once every platform is through (a failure comes back as a question, and is tried once more). */
+async function watchSchedule(id: string, dry: boolean) {
+  for (let i = 0; i < 160; i++) {
+    await pause(15_000);
+    const e = getEpisode(id);
+    if (!e?.autopilot?.on) return;
+    if (isRunning(id) === 'schedule') continue;
+    const r = Object.entries(e.schedule.results);
+    if (dry) return autoEnd(id, 'done. The test schedule filled everything in and pressed nothing; the results are above.');
+    if (r.length && r.every(([, x]) => ['scheduled', 'live'].includes(x.status))) return autoEnd(id, `done. Scheduled on ${r.map(([k]) => k).join(', ')}.`);
+    if (r.some(([, x]) => x.status === 'failed')) return; // the step asks again, and autoStep tries once more
+  }
+}
+/** Starts the autopilot on an episode: from one step to another (Story → Schedule is the whole episode). */
+export async function startAutopilot(id: string, o: { from: string; to: string; dry: boolean }): Promise<string> {
+  const f = AUTO_TABS.indexOf(o.from as AutoTab), t = AUTO_TABS.indexOf(o.to as AutoTab);
+  if (f < 0 || t < 0 || f > t) throw new ReelError('Pick where the autopilot starts and where it ends, the start first.');
+  if (getEpisode(id)?.autopilot?.on) throw new ReelError('The autopilot is on already.');
+  if (working.has(id)) throw new ReelError(`${agentName()} is still working on a message. Wait, or stop it.`);
+  ensureAsk(id);
+  const e = getEpisode(id)!, run = isRunning(id) as StageId | null;
+  const g = (openAsks(id)[0] ?? []).find((x) => GATES.includes(x.ask.kind as any));
+  const first = STAGES.find((s) => e.stages[s].status !== 'done');
+  if (!first && !g) throw new ReelError('Every step of this episode is done already.');
+  const at = g ? (g.ask.kind === 'again' ? TAB_OF[g.ask.args.stage as StageId] : LEADS[g.ask.kind]) : TAB_OF[run ?? first!];
+  if (at < f) throw new ReelError(`${AUTO_NAME[AUTO_TABS[at]]} isn’t done yet, so the autopilot can’t start at ${AUTO_NAME[o.from as AutoTab]}. Start it at ${AUTO_NAME[AUTO_TABS[at]]}, or finish that first.`);
+  if (at > t) throw new ReelError(`This episode is past ${AUTO_NAME[o.to as AutoTab]} already.`);
+  patch(id, (x) => { x.autopilot = { on: true, from: o.from, to: o.to, dry: !!o.dry, startedAt: now(), tries: {} }; });
+  autoSay(id, `on, from ${AUTO_NAME[o.from as AutoTab]} to ${AUTO_NAME[o.to as AutoTab]}${o.to === 'schedule' ? (o.dry ? ', ending with a test schedule (nothing is published)' : ', scheduling for real at the end') : ''}. I answer every question in that range myself, keep within this episode’s limit, and stop only at the end or if something blocks me. Type “stop autopilot” or press Stop to take over.`);
+  if (run) return 'It takes over when the running step finishes.';
+  if (g) { void autoStep(id, g.ask.kind === 'again' ? (g.ask.args.stage as StageId) : GATE_STAGE[g.ask.kind], g.ask.kind === 'again' ? 'failed' : 'needs'); return 'Answering the open question.'; }
+  if (e.stages[first!].status === 'failed') { void autoStep(id, first!, 'failed'); return 'Trying the stopped step again.'; }
+  await start(id, first!);
+  return `Started ${autoStageName(first!)}.`;
+}
+export function stopAutopilot(id: string, by = 'you'): void {
+  const e = getEpisode(id);
+  if (!e?.autopilot?.on) throw new ReelError('The autopilot isn’t on.');
+  autoEnd(id, `off (stopped by ${by}). Whatever is running finishes, and its question waits for you.`);
 }

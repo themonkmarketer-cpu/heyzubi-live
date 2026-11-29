@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Archive, ArrowLeft, Check as CheckIcon, Clapperboard, Download, KeyRound, Loader2, Plus, X } from 'lucide-react';
-import { epFileUrl, GEN_NAME, socialApi, STAGE_INFO, STAGES, usd, type Brief, type Gen, type GenState, type Home, type Posting, type StageId, type StageStatus } from '../../lib/socialApi';
+import { currentShow, epFileUrl, GEN_NAME, setShow, socialApi, STAGE_INFO, STAGES, usd, type Accounts, type Brief, type Gen, type GenState, type Home, type Posting, type Show, type StageId, type StageStatus } from '../../lib/socialApi';
 import { lsGet, lsSet } from '../../lib/storage';
 import { useStore } from '../../store';
 import { Modal } from '../modals/Modal';
@@ -26,7 +26,7 @@ export function SocialView() {
   const [home, setHome] = useState<Home | null>(null);
   const [id, setId] = useState<string | null>(() => lsGet('socialEpisode') || null);
   const [error, setError] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<'new' | 'keys' | null>(null);
+  const [dialog, setDialog] = useState<'new' | 'keys' | 'series' | null>(null);
   const [view, setView] = useState<{ src: string; name: string } | null>(null);
   // An episode gets the room: the app's sidebar folds while one is open, and comes back as it was.
   useEffect(() => {
@@ -37,7 +37,8 @@ export function SocialView() {
     return () => { lsSet('socialSidebar', ''); if (before === '0' && useStore.getState().sidebarCollapsed) useStore.getState().set({ sidebarCollapsed: false }); };
   }, [id]);
   const unview = useCallback(() => setView(null), []);
-  const load = useCallback(() => { socialApi.home().then((h) => { setHome(h); setError(null); }).catch((e) => setError((e as Error).message)); }, []);
+  const load = useCallback(() => { socialApi.home().then((h) => { if (h.show && h.show.id !== currentShow()) setShow(h.show.id); setHome(h); setError(null); }).catch((e) => setError((e as Error).message)); }, []);
+  const pickSeries = useCallback((x: string) => { setShow(x); setHome(null); load(); }, [load]);
   const open = useCallback((x: string | null) => { setId(x); lsSet('socialEpisode', x ?? ''); if (!x) load(); }, [load]);
   useEffect(() => {
     load();
@@ -57,10 +58,11 @@ export function SocialView() {
     }}>
       {id ? <FactoryPage key={id} id={id} onBack={() => open(null)} onKeys={() => setDialog('keys')} />
         : !home ? <div className="social__state">{error ?? 'Loading…'}</div>
-        : <HomePage home={home} onOpen={open} onNew={() => setDialog('new')} onKeys={() => setDialog('keys')} reload={load} />}
+        : <HomePage home={home} onOpen={open} onNew={() => setDialog('new')} onKeys={() => setDialog('keys')} onSeries={pickSeries} onManage={() => setDialog('series')} reload={load} />}
       {view && <Viewer {...view} onClose={unview} />}
       {dialog === 'new' && home && <NewEpisode home={home} onClose={() => setDialog(null)} onMade={(x) => { setDialog(null); open(x); }} />}
       {dialog === 'keys' && home && <Keys home={home} onClose={() => setDialog(null)} onSaved={load} />}
+      {dialog === 'series' && <SeriesDialog current={home?.show?.id ?? currentShow()} onClose={() => { setDialog(null); load(); }} onPicked={(x) => { setDialog(null); pickSeries(x); }} />}
     </main>
   );
 }
@@ -90,20 +92,20 @@ function Viewer({ src, name, onClose }: { src: string; name: string; onClose: ()
 }
 
 // ---------- home ----------
-function HomePage({ home, onOpen, onNew, onKeys, reload }: { home: Home; onOpen: (id: string) => void; onNew: () => void; onKeys: () => void; reload: () => void }) {
+function HomePage({ home, onOpen, onNew, onKeys, onSeries, onManage, reload }: { home: Home; onOpen: (id: string) => void; onNew: () => void; onKeys: () => void; onSeries: (id: string) => void; onManage: () => void; reload: () => void }) {
   const live = home.episodes.filter((e) => !e.archived);
   const waiting = live.filter((e) => ['needs_you', 'failed'].includes(stateOf(e).s)), working = live.filter((e) => stateOf(e).s === 'running');
   const nextFree = home.slots.find((s) => !s.taken);
   return (
     <div className="social__scroll">
       <header className="social__head">
-        <div><h1>Reels Factory</h1><p>{home.series ? <>{home.series.name} · {home.series.handle}</> : 'Cartoon reels'}</p></div>
+        <div><h1>Reels Factory</h1><SeriesSwitch home={home} onPick={onSeries} onManage={onManage} /></div>
         <div className="social__acts">
           <button type="button" className="btn btn--secondary btn--sm" onClick={onKeys}><KeyRound size={14} aria-hidden /> Connections{!home.keys.topview && <i className="social__dot" aria-label="TopView key missing" />}</button>
           <button type="button" className="btn btn--primary btn--sm" disabled={!home.ready} onClick={onNew}><Plus size={14} aria-hidden /> New episode</button>
         </div>
       </header>
-      {!home.ready && <div className="social__note is-warn"><AlertTriangle size={16} aria-hidden /> The series isn’t on the server yet, so nothing can be made.</div>}
+      {!home.ready && <SetupCard home={home} onManage={onManage} onKeys={onKeys} reload={reload} />}
       {home.ready && !home.keys.topview && <div className="social__note is-warn"><AlertTriangle size={16} aria-hidden /><span>TopView has no key here yet. Stories and scripts work; pictures, voices’ upload and renders need it.</span><button type="button" className="link-btn" onClick={onKeys}>Add it</button></div>}
       <section className="social__cards">
         <div className="scard"><b>{waiting.length}</b><span>waiting for you</span></div>
@@ -141,10 +143,11 @@ function HomePage({ home, onOpen, onNew, onKeys, reload }: { home: Home; onOpen:
 function NewEpisode({ home, onClose, onMade }: { home: Home; onClose: () => void; onMade: (id: string) => void }) {
   const [brief, setBrief] = useState('');
   const [hook, setHook] = useState('');
+  const [auto, setAuto] = useState<'off' | 'real' | 'dry'>('off');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const close = useCallback(() => onClose(), []); // eslint-disable-line react-hooks/exhaustive-deps
-  const go = async () => { setBusy(true); setErr(null); try { const r = await socialApi.create({ brief, hookStyle: hook }); onMade(r.episode.id); } catch (e) { setErr((e as Error).message); setBusy(false); } };
+  const go = async () => { setBusy(true); setErr(null); try { const r = await socialApi.create({ brief, hookStyle: hook, ...(auto !== 'off' ? { autopilot: { dry: auto === 'dry' } } : {}) }); onMade(r.episode.id); } catch (e) { setErr((e as Error).message); setBusy(false); } };
   return (
     <Modal onClose={close} className="social-modal" label="New episode">
       <form onSubmit={(e) => { e.preventDefault(); if (!busy) void go(); }}>
@@ -152,6 +155,8 @@ function NewEpisode({ home, onClose, onMade }: { home: Home; onClose: () => void
         <div className="social-modal__body">
           <label className="sfield"><span>Your idea (optional)</span><textarea className="text-input" rows={4} maxLength={1500} value={brief} placeholder="e.g. A florist the week before Valentine’s Day. Leave empty for four fresh ideas." onChange={(e) => setBrief(e.target.value)} /></label>
           <label className="sfield"><span>Hook style</span><select className="text-input" value={hook} onChange={(e) => setHook(e.target.value)}><option value="">Any that fits</option>{home.series?.hookTypes.map((h) => <option key={h}>{h}</option>)}</select></label>
+          <label className="sfield"><span>Autopilot</span><select className="text-input" value={auto} onChange={(e) => setAuto(e.target.value as typeof auto)}><option value="off">Off: I answer each step</option><option value="real">Story → Schedule, scheduling for real</option><option value="dry">Story → Schedule, ending with a test schedule</option></select></label>
+          {auto !== 'off' && <p className="social__fine">Zubi answers every step itself: picks the story and the cover, approves the script, cast, cut and captions, renders within this episode’s limit, and {auto === 'dry' ? 'fills in the schedule without pressing Schedule' : 'schedules the posts'}. It stops only at a blocker, and says why.</p>}
           <p className="social__fine">Writing the four stories costs nothing. Nothing is generated or paid for until you approve it.</p>
           {err && <div className="card__error">{err}</div>}
         </div>
@@ -170,6 +175,7 @@ function Keys({ home, onClose, onSaved }: { home: Home; onClose: () => void; onS
         <KeyRow name="topview" title="TopView" set={home.keys.topview} about="Pictures and renders (first choice). Make a key at platform.topview.ai with models:generate and requests:read. It is checked with a free call before it is saved." onSaved={onSaved} />
         <KeyRow name="kie" title="kie.ai" set={home.keys.kie} about="Pictures and renders when you choose it below: about $4.20 a part and $0.09 a picture, from the credits you have there. It is checked with a free call before it is saved." onSaved={onSaved} />
         <GenRow home={home} onOpened={close} />
+        <AccountsRow home={home} />
         <div className="skey"><div><b>ElevenLabs</b><small>Voices, through Zubi’s Composio. Nothing to add here.</small></div></div>
         <div className="skey"><div><b>Writing and checking</b><small>Zubi’s own Claude subscription.</small></div></div>
         <PostingRow onOpened={close} />
@@ -257,3 +263,111 @@ function KeyRow({ name, title, set, about, onSaved }: { name: string; title: str
   );
 }
 
+
+// ---------- series: the switcher, what a new one still needs, managing them, their accounts ----------
+const seriesName = (home: Home) => home.show?.list.find((x) => x.id === home.show?.id)?.name ?? home.series?.name ?? 'This series';
+function SeriesSwitch({ home, onPick, onManage }: { home: Home; onPick: (id: string) => void; onManage: () => void }) {
+  const list = home.show?.list ?? [], cur = home.show?.id ?? currentShow(), me = list.find((x) => x.id === cur);
+  return (
+    <div className="sseries">
+      <select className="text-input" value={cur} aria-label="Series" onChange={(e) => (e.target.value === '+new' ? onManage() : onPick(e.target.value))}>
+        {list.map((x) => <option key={x.id} value={x.id}>{x.name}{x.ready ? '' : ' (setting up)'}</option>)}
+        <option value="+new">New series…</option>
+      </select>
+      {me?.handle ? <span className="sseries__handle">{me.handle}</span> : <span className="sseries__handle is-none">No account yet</span>}
+      <button type="button" className="link-btn" onClick={onManage}>Manage series</button>
+    </div>
+  );
+}
+/** A series that can't make episodes yet: what it has, what it still needs, and how to fill it. */
+function SetupCard({ home, onManage, onKeys, reload }: { home: Home; onManage: () => void; onKeys: () => void; reload: () => void }) {
+  const items = home.show?.setup ?? [], id = home.show?.id ?? currentShow(), others = (home.show?.list ?? []).filter((x) => x.id !== id && x.ready);
+  const [from, setFrom] = useState(others[0]?.id ?? '');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const fill = async () => { setBusy(true); setErr(null); try { await socialApi.showFill(id, { how: 'copy', from }); reload(); } catch (e) { setErr((e as Error).message); } setBusy(false); };
+  return (
+    <section className="ssetup" aria-label={`Set up ${seriesName(home)}`}>
+      <h2>Set up {seriesName(home)}</h2>
+      <p>Episodes can be made once the show itself is in place. Accounts can wait until the series launches: nothing is posted without them.</p>
+      <ul>{items.map((i) => <li key={i.key} className={i.done ? 'is-done' : ''}>{i.done ? <CheckIcon size={14} aria-hidden /> : <span className="ssetup__dot" aria-hidden />}<b>{i.label}{i.optional ? ' (optional)' : ''}</b><small>{i.note}</small></li>)}</ul>
+      <div className="ssetup__acts">
+        {others.length > 0 && <><select className="text-input" value={from} aria-label="Copy the show from" onChange={(e) => setFrom(e.target.value)}>{others.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
+          <button type="button" className="btn btn--secondary btn--sm" disabled={busy || !from} onClick={() => void fill()}>{busy ? 'Copying…' : 'Copy rules, cast and look from it'}</button></>}
+        <button type="button" className="btn btn--secondary btn--sm" onClick={onManage}>Import a folder</button>
+        <button type="button" className="btn btn--secondary btn--sm" onClick={onKeys}><KeyRound size={14} aria-hidden /> Accounts</button>
+      </div>
+      {err && <div className="card__error">{err}</div>}
+      <p className="social__fine">Copying adds only what this series doesn’t have yet; its own files are never overwritten. Its posting browser has its own profile, so signing in there never touches another series.</p>
+    </section>
+  );
+}
+function SeriesDialog({ current, onClose, onPicked }: { current: string; onClose: () => void; onPicked: (id: string) => void }) {
+  const close = useCallback(() => onClose(), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [d, setD] = useState<{ list: Show[]; importable: string[]; importDir: string } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [f, setF] = useState({ name: '', handle: '', how: 'copy' as 'copy' | 'blank' | 'import', from: 'leo', folder: '', language: '', niche: '' });
+  const [edit, setEdit] = useState<{ id: string; name: string; handle: string } | null>(null);
+  const load = useCallback(() => { socialApi.shows().then((x) => { setD(x); setF((o) => ({ ...o, folder: o.folder || x.importable[0] || '' })); }).catch((e) => setErr((e as Error).message)); }, []);
+  useEffect(() => { load(); }, [load]);
+  const run = async (fn: () => Promise<unknown>) => { setBusy(true); setErr(null); try { await fn(); } catch (e) { setErr((e as Error).message); } setBusy(false); };
+  const create = () => run(async () => { const r = await socialApi.showCreate({ name: f.name, handle: f.handle, how: f.how, from: f.from, folder: f.folder, language: f.language, niche: f.niche }); onPicked(r.show.id); });
+  const done = (x: Show) => x.setup.filter((i) => i.done && !i.optional).length, need = (x: Show) => x.setup.filter((i) => !i.optional).length;
+  return (
+    <Modal onClose={close} className="social-modal is-wide" label="Series">
+      <div className="modal__header"><div className="modal__title">Series</div><button type="button" className="modal__close" onClick={close} aria-label="Close"><Icon name="close" size={14} opacity={0.68} /></button></div>
+      <div className="social-modal__body">
+        <p className="social__fine">Each series is one show for one set of accounts: its own cast, voices, rules, look, music, captions, posting times, history and posting browser.</p>
+        <ul className="sshows">{(d?.list ?? []).map((x) => (
+          <li key={x.id} className={`${x.id === current ? 'is-on' : ''}${x.archived ? ' is-off' : ''}`}>
+            {edit?.id === x.id ? <form className="sshows__edit" onSubmit={(e) => { e.preventDefault(); void run(async () => { await socialApi.showUpdate(x.id, { name: edit.name, handle: edit.handle }); setEdit(null); load(); }); }}>
+                <input className="text-input" value={edit.name} aria-label="Series name" onChange={(e) => setEdit({ ...edit, name: e.target.value })} /><input className="text-input" value={edit.handle} placeholder="@handle (optional)" aria-label="Handle" onChange={(e) => setEdit({ ...edit, handle: e.target.value })} />
+                <button type="submit" className="btn btn--primary btn--sm" disabled={busy}>Save</button><button type="button" className="btn btn--secondary btn--sm" onClick={() => setEdit(null)}>Cancel</button></form>
+              : <><div><b>{x.name}</b><small>{x.handle || 'No account yet'} · {x.episodes} episode{x.episodes === 1 ? '' : 's'} · {x.ready ? 'Ready' : `Setting up, ${done(x)} of ${need(x)}`}{x.archived ? ' · Put away' : ''}</small></div>
+                <span className="sshows__acts">
+                  {x.id !== current && !x.archived && <button type="button" className="btn btn--secondary btn--sm" onClick={() => onPicked(x.id)}>Open</button>}
+                  {x.id !== 'leo' && <button type="button" className="btn btn--secondary btn--sm" onClick={() => setEdit({ id: x.id, name: x.name, handle: x.handle })}>Rename</button>}
+                  {x.id !== 'leo' && <button type="button" className="btn btn--secondary btn--sm" disabled={busy || x.id === current} onClick={() => void run(async () => { await socialApi.showUpdate(x.id, { archived: !x.archived }); load(); })}>{x.archived ? 'Bring back' : 'Put away'}</button>}
+                  {x.id === 'leo' && <small className="sshows__keep">Kept as it is</small>}
+                </span></>}
+          </li>))}</ul>
+        <form className="snew" onSubmit={(e) => { e.preventDefault(); if (!busy) void create(); }}>
+          <h3>New series</h3>
+          <div className="snew__row"><label className="sfield"><span>Name</span><input className="text-input" value={f.name} maxLength={80} placeholder="e.g. Bohratoons" onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+            <label className="sfield"><span>Account handle (optional)</span><input className="text-input" value={f.handle} maxLength={31} placeholder="@handle, when there is one" onChange={(e) => setF({ ...f, handle: e.target.value })} /></label></div>
+          <fieldset className="snew__how"><legend>Start from</legend>
+            <label><input type="radio" name="how" checked={f.how === 'copy'} onChange={() => setF({ ...f, how: 'copy' })} /> A copy of a series <select className="text-input" value={f.from} disabled={f.how !== 'copy'} aria-label="Series to copy" onChange={(e) => setF({ ...f, from: e.target.value })}>{(d?.list ?? []).filter((x) => x.ready).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select><small>Its cast, voices, rules, look, music and posting times. Not its accounts, history or landing pages.</small></label>
+            <label><input type="radio" name="how" checked={f.how === 'import'} disabled={!d?.importable.length} onChange={() => setF({ ...f, how: 'import' })} /> A folder on the box {d?.importable.length ? <select className="text-input" value={f.folder} disabled={f.how !== 'import'} aria-label="Folder to import" onChange={(e) => setF({ ...f, folder: e.target.value })}>{d.importable.map((x) => <option key={x}>{x}</option>)}</select> : null}<small>{d?.importable.length ? 'A series folder in the same shape (series.json, formula.json, cast, voices…).' : `None yet. Put a series folder in ${d?.importDir ?? 'social/import'} on the box, like an existing project such as Bohratoons.`}</small></label>
+            <label><input type="radio" name="how" checked={f.how === 'blank'} onChange={() => setF({ ...f, how: 'blank' })} /> Blank<small>An empty series with its setup checklist; fill it later from a copy or a folder.</small></label>
+          </fieldset>
+          <div className="snew__row"><label className="sfield"><span>Language (optional)</span><input className="text-input" value={f.language} maxLength={40} placeholder="e.g. English, Hinglish" onChange={(e) => setF({ ...f, language: e.target.value })} /></label>
+            <label className="sfield"><span>Who it’s for (optional)</span><input className="text-input" value={f.niche} maxLength={120} placeholder="e.g. US small-business owners" onChange={(e) => setF({ ...f, niche: e.target.value })} /></label></div>
+          <div className="snew__go"><button type="submit" className="btn btn--primary btn--sm" disabled={busy || f.name.trim().length < 2}>{busy ? 'Creating…' : 'Create series'}</button><small>No account is created or connected, and nothing is posted.</small></div>
+        </form>
+        {err && <div className="card__error">{err}</div>}
+      </div>
+    </Modal>
+  );
+}
+/** Where this series posts. Empty until the series launches; the posting browser below signs in to these. */
+function AccountsRow({ home }: { home: Home }) {
+  const [a, setA] = useState({ instagram: '', facebookPage: '', facebookAsset: '', facebookBusiness: '', youtubeChannel: '', youtubeHandle: '' });
+  const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const fromServer = (x: Accounts) => setA({ instagram: x.instagram?.handle ? `@${x.instagram.handle}` : '', facebookPage: x.facebook?.page ?? '', facebookAsset: x.facebook?.assetId ?? '', facebookBusiness: x.facebook?.businessId ?? '', youtubeChannel: x.youtube?.channelId ?? '', youtubeHandle: x.youtube?.handle ? `@${x.youtube.handle}` : '' });
+  useEffect(() => { socialApi.accounts().then((r) => fromServer(r.accounts)).catch(() => {}); }, []);
+  const save = async () => { setBusy(true); setMsg(null); try { const r = await socialApi.accountsSet(a); fromServer(r.accounts); setMsg({ ok: true, t: 'Saved for this series' }); } catch (e) { setMsg({ ok: false, t: (e as Error).message }); } setBusy(false); };
+  const F = (k: keyof typeof a, label: string, ph: string) => <label className="sfield"><span>{label}</span><input className="text-input" value={a[k]} placeholder={ph} aria-label={label} onChange={(e) => setA({ ...a, [k]: e.target.value })} /></label>;
+  return (
+    <form className="skey" onSubmit={(e) => { e.preventDefault(); if (!busy) void save(); }}>
+      <div><b>Accounts for {seriesName(home)}</b><small>Where this series posts. Leave them empty until it launches: nothing is posted without them, and the posting browser below signs in to these for this series only.</small></div>
+      <div className="saccts">
+        {F('instagram', 'Instagram', '@handle')}
+        {F('facebookPage', 'Facebook Page', 'Page name')}{F('facebookAsset', 'Page id', 'asset_id from Business Suite')}{F('facebookBusiness', 'Business id', 'business_id from Business Suite')}
+        {F('youtubeChannel', 'YouTube channel id', 'UC…')}{F('youtubeHandle', 'YouTube handle', '@handle (optional)')}
+      </div>
+      <div className="skey__row"><button type="submit" className="btn btn--primary btn--sm" disabled={busy}>{busy ? 'Saving…' : 'Save accounts'}</button>{msg && <span className={msg.ok ? 'social__fine' : 'card__error'}>{msg.t}</span>}</div>
+    </form>
+  );
+}

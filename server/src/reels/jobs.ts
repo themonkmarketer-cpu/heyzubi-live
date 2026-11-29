@@ -9,7 +9,7 @@ import { engineHome, primaryBotId } from '../engine.js';
 import { composioFresh, zubiComposio } from '../panels.js';
 import { appendRow } from '../store.js';
 import { accounts, pinComments, postingBusy, type PinJob, type Pinned } from './poster.js';
-import { allEpisodes, epFile, seriesDir } from './store.js';
+import { allEpisodes, DEFAULT_SERIES, epFile, seriesDir, seriesOf } from './store.js';
 import { askJson, wakeApps } from './writer.js';
 
 const IST = 'Asia/Kolkata';
@@ -28,7 +28,7 @@ function pinList(): PinJob[] {
     const own = JSON.parse(fs.readFileSync(path.join(seriesDir(), 'youtube-comments.json'), 'utf8')) as Record<string, { id: string | null; text: string }>;
     for (const [n, v] of Object.entries(own)) if (v.id && v.text) out.push({ label: `Ep ${n}`, id: v.id, text: v.text });
   } catch { /* none */ }
-  for (const e of allEpisodes()) {
+  for (const e of allEpisodes().filter((x) => seriesOf(x) === DEFAULT_SERIES)) {
     const id = /shorts\/([\w-]{11})/.exec(e.schedule.results.youtube?.link ?? '')?.[1], f = e.pack?.folder ? path.join(epFile(e, e.pack.folder), 'comment-youtube.txt') : '';
     if (id && f && fs.existsSync(f) && !out.some((x) => x.id === id)) out.push({ label: `Ep ${e.num}`, id, text: fs.readFileSync(f, 'utf8').trim() });
   }

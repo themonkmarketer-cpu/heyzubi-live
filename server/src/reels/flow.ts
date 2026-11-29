@@ -7,7 +7,7 @@ import { appendRow } from '../store.js';
 import { musts } from './checks.js';
 import { openForSignIn, PLATFORMS, postAll, postingBusy, postStatus, signedIn, TITLE, type Platform } from './poster.js';
 import { approve, flow, hold, isRunning, left, release, start } from './stages.js';
-import { allEpisodes, getEpisode, istToMs, log, patch, ReelError, slotLabel, spent } from './store.js';
+import { allEpisodes, getEpisode, inSeries, istToMs, log, patch, ReelError, seriesOf, slotLabel, spent } from './store.js';
 import { STAGES, type Episode, type StageId } from './types.js';
 
 export type GateKind = 'story' | 'script' | 'cast' | 'storyboard' | 'cut' | 'cover' | 'captions' | 'schedule' | 'again';
@@ -92,7 +92,13 @@ function announce(id: string, stage: StageId, what: 'started' | 'needs' | 'faile
     default: return;
   }
 }
-flow.on = announce;
+/** The autopilot (agent.ts): it looks after a step has asked or stopped, once the question is in the thread. */
+let autoHook: (id: string, stage: StageId, what: 'needs' | 'failed') => void = () => {};
+export const setAuto = (f: typeof autoHook) => { autoHook = f; };
+flow.on = (id: string, stage: StageId, what: 'started' | 'needs' | 'failed') => {
+  announce(id, stage, what);
+  if (what !== 'started') setTimeout(() => { try { autoHook(id, stage, what); } catch (err) { console.warn('[reels] autopilot:', (err as Error).message); } }, 700);
+};
 /** An episode from before this thread, or one whose question was lost: its step asks (again). */
 export function ensureAsk(id: string) {
   const e = getEpisode(id);
@@ -258,10 +264,10 @@ export function initStatusPosts() {
       if (late > 60) { markSchedule(e.id, 'whatsapp', 'failed', '', `Its time (${slotLabel(r.due).label}) passed more than an hour ago while HeyZubi couldn’t post it. Nothing was sent.`, 'HeyZubi'); continue; }
       let signal: AbortSignal;
       try { signal = hold(e.id, 'schedule'); } catch { continue; }
-      void postAll(e, ['whatsapp'], {
+      void inSeries(seriesOf(e), () => postAll(e, ['whatsapp'], {
         signal, say: () => {}, sending: () => patch(e.id, (x) => { if (x.schedule.results.whatsapp) x.schedule.results.whatsapp.sending = true; }),
         done: (_k, res) => { if ('error' in res) markSchedule(e.id, 'whatsapp', 'failed', '', res.error, 'HeyZubi'); else markSchedule(e.id, 'whatsapp', 'live', '', res.note, 'HeyZubi', res.shot ? [res.shot] : []); },
-      }).catch((err) => markSchedule(e.id, 'whatsapp', 'failed', '', (err as Error).message, 'HeyZubi')).finally(() => release(e.id));
+      })).catch((err) => markSchedule(e.id, 'whatsapp', 'failed', '', (err as Error).message, 'HeyZubi')).finally(() => release(e.id));
       return; // one at a time
     }
   };
