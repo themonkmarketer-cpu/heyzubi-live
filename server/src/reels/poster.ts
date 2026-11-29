@@ -260,7 +260,9 @@ async function calendarPick(t: Tab, y: number, m: number, d: number, who: string
   const look = () => t.ev((want: string, d: number) => {
     const vis = (e: Element) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
     const txt = (e: Element) => ((e as HTMLElement).innerText ?? e.textContent ?? '').trim();
-    const heads = [...document.querySelectorAll<HTMLElement>('body *')].filter((e) => vis(e) && /^[A-Z][a-z]+ \d{4}$/.test(txt(e)));
+    // Only a heading a person can read: text kept for screen readers (a 1 px copy, Facebook has one by its date field) doesn't count.
+    const readable = (e: Element) => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return r.width >= 30 && r.height >= 8 && cs.visibility !== 'hidden' && Number(cs.opacity) > 0.1 && !/rect\(0|inset\(50%/.test(cs.clip + cs.clipPath); };
+    const heads = [...document.querySelectorAll<HTMLElement>('body *')].filter((e) => vis(e) && readable(e) && /^[A-Z][a-z]+ \d{4}$/.test(txt(e)));
     let best: { head: HTMLElement; box: HTMLElement; area: number } | null = null;
     for (const head of heads.filter((h) => !heads.some((o) => o !== h && h.contains(o)))) {
       let box: HTMLElement | null = head;
@@ -274,12 +276,23 @@ async function calendarPick(t: Tab, y: number, m: number, d: number, who: string
     if (!best) return null;
     const { head, box } = best, hr = head.getBoundingClientRect(), mid = hr.y + hr.height / 2, month = txt(head);
     const at = (e: Element) => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; };
-    const arrows = [...box.querySelectorAll<HTMLElement>('button,[role=button],svg')].filter((b) => vis(b) && !head.contains(b) && !b.contains(head) && Math.abs(at(b).y - mid) < Math.max(24, hr.height) && !/^\d{1,2}$/.test(txt(b)));
+    // Its arrows: buttons, or small icons, on the heading's line and close beside it. They may sit a level or three above the
+    // grid's own box (Facebook keeps them beside it), so they are looked for in the picker around it, never across the page.
+    const small = (b: Element) => { const r = b.getBoundingClientRect(); return r.width <= 60 && r.height <= 60; };
+    let scope: HTMLElement = box;
+    for (let i = 0; i < 3 && scope.parentElement && scope.parentElement !== document.body; i++) scope = scope.parentElement;
+    const near = (b: Element) => { const c = at(b); return Math.abs(c.y - mid) < Math.max(24, hr.height) && c.x > hr.x - 160 && c.x < hr.x + hr.width + 160; };
+    const arrows = [...scope.querySelectorAll<HTMLElement>('*')].filter((b) => vis(b) && !head.contains(b) && !b.contains(head) && near(b) && !/^\d{1,2}$/.test(txt(b)) && (b.matches('button,[role=button],svg,i') || small(b)) && !/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat)/.test(txt(b)) && !b.querySelector('input'));
     const named = arrows.find((b) => /next/i.test(b.getAttribute('aria-label') ?? ''));
     const right = arrows.filter((b) => at(b).x > hr.x + hr.width / 2).sort((a, b) => at(b).x - at(a).x)[0];
     const off = (e: Element) => !!e.closest('[aria-disabled="true"],[disabled]') || getComputedStyle(e as HTMLElement).pointerEvents === 'none' || Number(getComputedStyle(e as HTMLElement).opacity) < 0.5;
-    const day = [...box.querySelectorAll('*')].filter((e) => e.children.length === 0 && vis(e) && txt(e) === String(d) && e.getBoundingClientRect().y > hr.y + hr.height / 2 && !off(e))[0];
-    return { month, on: month === want, next: named ? at(named) : right ? at(right) : null, day: day ? at(day) : null, arrows: arrows.length };
+    // The day: by its full label where the calendar gives one ("Tuesday, 1 December 2026"), otherwise by its number.
+    const full = new RegExp(`\\b${d} ${want}\\b`);
+    const day = [...box.querySelectorAll('[aria-label]')].find((e) => vis(e) && full.test(e.getAttribute('aria-label') ?? '') && !off(e))
+      ?? [...box.querySelectorAll('*')].filter((e) => e.children.length === 0 && vis(e) && txt(e) === String(d) && e.getBoundingClientRect().y > hr.y + hr.height / 2 && !off(e))[0];
+    // What is on the heading's line, for the reason when no arrow is found.
+    const line = [...document.querySelectorAll<HTMLElement>('body *')].filter((b) => vis(b) && Math.abs(at(b).y - mid) < 30 && Math.abs(at(b).x - (hr.x + hr.width / 2)) < 400 && !b.contains(head)).slice(0, 10).map((b) => `${b.tagName.toLowerCase()}${b.getAttribute('role') ? `[${b.getAttribute('role')}]` : ''}${b.getAttribute('aria-label') ? `"${b.getAttribute('aria-label')}"` : ''} ${Math.round(b.getBoundingClientRect().width)}px${box.contains(b) ? '' : ' outside'}`).join(', ');
+    return { month, on: month === want, next: named ? at(named) : right ? at(right) : null, day: day ? at(day) : null, arrows: arrows.length, line, head: { y: Math.round(hr.y), h: Math.round(hr.height), x: Math.round(hr.x), w: Math.round(hr.width), n: heads.length }, dump: box.outerHTML.replace(/\s(class|style)="[^"]*"/g, '').slice(0, 30000) };
   }, want, d);
   for (let i = 0; i < 14; i++) {
     const p = await look();
@@ -289,7 +302,10 @@ async function calendarPick(t: Tab, y: number, m: number, d: number, who: string
       await t.clickAt(p.day); await sleep(900);
       return;
     }
-    if (!p.next) throw new ReelError(`${who}’s calendar shows ${p.month} and has no arrow towards ${want} (${p.arrows} buttons beside it). Nothing was pressed.`);
+    if (!p.next) {
+      if (process.env.HQ_CAL_DEBUG) fs.writeFileSync(process.env.HQ_CAL_DEBUG, JSON.stringify({ head: p.head, line: p.line }) + '\n' + p.dump);
+      throw new ReelError(`${who}’s calendar shows ${p.month} and has no arrow towards ${want} (on its line: ${p.line || 'nothing'}). Nothing was pressed.`);
+    }
     await t.clickAt(p.next); await sleep(800);
   }
   throw new ReelError(`${who}’s calendar didn’t reach ${want}. Nothing was pressed.`);
@@ -442,8 +458,14 @@ async function facebook(t: Tab, j: Job): Promise<Posted> {
   await t.wait('Facebook’s scheduling step', 40, () => t.spot('span,div', { text: 'Scheduling options' }));
   await t.click('span,div,[role=button]', { text: 'Schedule', scroll: false });
   await sleep(1500);
-  await t.click('input[placeholder="dd/mm/yyyy"]'); await sleep(900);
-  await calendarPick(t, j.at.y, j.at.m, j.at.d, 'Facebook');
+  // The date is a text field (dd/mm/yyyy): typed in, as a person would; the calendar only if that doesn't read back right.
+  const typed = `${String(j.at.d).padStart(2, '0')}/${String(j.at.m).padStart(2, '0')}/${j.at.y}`, dateNow = () => t.ev(() => document.querySelector<HTMLInputElement>('input[placeholder="dd/mm/yyyy"]')?.value ?? '');
+  await t.fill('input[placeholder="dd/mm/yyyy"]', typed); await t.enter(); await sleep(900);
+  { const so0 = await t.spot('span,div', { text: 'Scheduling options' }); if (so0) await t.clickAt({ x: so0.x + 320, y: so0.y }); await sleep(700); }
+  if (![typed, `${when} ${j.at.y}`].includes((await dateNow()).trim())) {
+    await t.click('input[placeholder="dd/mm/yyyy"]'); await sleep(900);
+    await calendarPick(t, j.at.y, j.at.m, j.at.d, 'Facebook');
+  }
   for (const [l, k] of [['hours', j.at.hh], ['minutes', j.at.mm]] as const) { await t.click(`input[aria-label="${l}"]`); await t.typeKeys(k); await sleep(300); }
   const so = await t.spot('span,div', { text: 'Scheduling options' }); if (so) await t.clickAt({ x: so.x + 320, y: so.y });
   const f = await t.ev(() => { const v = (l: string) => { const i = document.querySelector<HTMLInputElement>(`input[aria-label="${l}"]`); return i ? i.value || i.getAttribute('aria-valuetext') || i.getAttribute('aria-valuenow') || i.placeholder || '' : ''; }; const box = document.querySelector('input[aria-label="hours"]')?.closest('div')?.parentElement?.parentElement; return { d: document.querySelector<HTMLInputElement>('input[placeholder="dd/mm/yyyy"]')?.value ?? '', h: v('hours'), m: v('minutes'), near: (box?.innerText ?? '').replace(/\s+/g, ' '), tz: /Asia\/(Kolkata|Calcutta)/.test(document.body.innerText) }; });
