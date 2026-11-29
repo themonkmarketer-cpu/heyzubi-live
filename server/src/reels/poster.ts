@@ -494,16 +494,28 @@ async function youtube(t: Tab, j: Job): Promise<Posted> {
   await sleep(9000);
   await needLogin(t, 'youtube');
   await t.wait('Your list of Shorts in Studio', 40, () => t.ev((c: string) => (location.href.includes(c) && !!document.querySelector('ytcp-video-row')) || null, acc.channelId));
-  const row = await t.ev((title: string) => { const r = [...document.querySelectorAll<HTMLElement>('ytcp-video-row')].find((x) => x.innerText.includes(title)); return r ? { text: r.innerText.replace(/\s+/g, ' '), href: r.querySelector('a[href*="/video/"]')?.getAttribute('href') ?? '' } : null; }, title);
+  const row = await t.ev((title: string) => { const r = [...document.querySelectorAll<HTMLElement>('ytcp-video-row')].find((x) => x.innerText.includes(title)); return r ? { text: r.innerText.replace(/\s+/g, ' '), href: r.querySelector('a[href*="/video/"]')?.getAttribute('href') ?? '', vi: /\/vi(?:_webp)?\/([\w-]{11})\//.exec(r.innerHTML)?.[1] ?? '' } : null; }, title);
+  let draftId = '', draft = false;
   if (row) {
-    const id = /\/video\/([\w-]+)/.exec(row.href)?.[1], link = id ? `https://youtube.com/shorts/${id}` : undefined;
+    const id = /\/video\/([\w-]+)/.exec(row.href)?.[1] || row.vi || undefined, link = id ? `https://youtube.com/shorts/${id}` : undefined;
     if (/Scheduled/i.test(row.text)) return { status: 'scheduled', link, note: 'It was scheduled in Studio already; nothing was pressed.' };
-    throw new ReelError(`A video with this title is in Studio already (${/Draft|Private|Public|Unlisted/i.exec(row.text)?.[0] ?? 'not scheduled'}). Finish or delete it there first; nothing was pressed.`);
+    // A draft left by an earlier try that stopped before Schedule took: finish that one instead of uploading again.
+    // A draft's row has no link to its page, so its id comes from the thumbnail or, failing that, from the draft's window.
+    if (/Edit draft|\bDraft\b/i.test(row.text)) {
+      if (j.dry) return { status: 'ready', link, note: 'Signed in to the right channel. A draft of this video from an earlier try is in Studio; scheduling finishes that draft instead of uploading again.' };
+      draft = true; draftId = id ?? '';
+    } else throw new ReelError(`A video with this title is in Studio already (${/Draft|Private|Public|Unlisted/i.exec(row.text)?.[0] ?? 'not scheduled'}). Finish or delete it there first; nothing was pressed.`);
   }
   if (j.dry) return { status: 'ready', note: 'Signed in to the right channel, and the title is free. The upload itself isn’t tried without scheduling, because Studio keeps a draft of it.' };
-  j.say('YouTube: uploading');
-  await t.go(`https://studio.youtube.com/channel/${acc.channelId}/videos/upload?d=ud`);
-  await t.wait('Studio’s upload window', 40, async () => (await t.setFile('input[type=file][name=Filedata]', path.join(j.dir, 'reel-v1.mp4'))) || null);
+  if (draft) {
+    j.say('YouTube: finishing the draft from an earlier try');
+    await t.ev((title: string) => { const r = [...document.querySelectorAll<HTMLElement>('ytcp-video-row')].find((x) => x.innerText.includes(title)); r?.setAttribute('data-hq-draft', '1'); }, title);
+    await t.click('[data-hq-draft] *', { text: 'Edit draft', seconds: 30 });
+  } else {
+    j.say('YouTube: uploading');
+    await t.go(`https://studio.youtube.com/channel/${acc.channelId}/videos/upload?d=ud`);
+    await t.wait('Studio’s upload window', 40, async () => (await t.setFile('input[type=file][name=Filedata]', path.join(j.dir, 'reel-v1.mp4'))) || null);
+  }
   await t.wait('Studio’s details', 120, () => t.spot(`${D} #title-textarea #textbox`, { scroll: false }));
   await sleep(6000);
   await t.fill(`${D} #title-textarea #textbox`, title);
@@ -513,7 +525,7 @@ async function youtube(t: Tab, j: Job): Promise<Posted> {
   await t.wait('Studio’s thumbnail', 30, async () => (await t.setFile(`${D} input#file-loader`, path.join(j.dir, 'cover.jpg'))) || null);
   await sleep(5000);
   const playlist = series().youtubePlaylist;
-  if (playlist) {
+  if (playlist && !draft) { // a draft has its playlist from the earlier try, and clicking it again would take it off
     await t.click(`${D} ytcp-video-metadata-playlists ytcp-dropdown-trigger`); await sleep(2000);
     await t.click('ytcp-playlist-dialog *', { text: playlist, starts: true }); await sleep(700);
     await t.click('ytcp-playlist-dialog button, ytcp-playlist-dialog ytcp-button', { text: 'Done' }); await sleep(1200);
@@ -527,6 +539,7 @@ async function youtube(t: Tab, j: Job): Promise<Posted> {
   for (const tag of tags) { if ((await chips()).some((c) => c.toLowerCase() === tag.toLowerCase())) continue; await t.click(`${D} #tags-container input#text-input`); await t.send('Input.insertText', { text: tag }); await sleep(200); await t.enter(); await sleep(350); }
   const set = await t.ev(() => { const on = (n: string) => document.querySelector(`ytcp-uploads-dialog tp-yt-paper-radio-button[name=${n}]`)?.getAttribute('aria-checked') === 'true', d = document.querySelector<HTMLElement>('ytcp-uploads-dialog'); return { ai: on('VIDEO_HAS_ALTERED_CONTENT_YES'), kids: on('VIDEO_MADE_FOR_KIDS_NOT_MFK'), id: /(?:youtube\.com\/shorts\/|youtu\.be\/)([\w-]+)/.exec(`${d?.innerText ?? ''} ${[...(d?.querySelectorAll('a') ?? [])].map((a) => a.getAttribute('href')).join(' ')}`)?.[1] ?? '' }; });
   if (!set.ai || !set.kids) throw new ReelError('Studio’s AI use or audience didn’t switch. A draft stays in Studio.');
+  if (!set.id) set.id = draftId;
   for (let i = 0; i < 3; i++) { await t.click(`${D} #next-button`, { scroll: false }); await sleep(3500); if (await t.spot(`${D} #second-container-expand-button`, { scroll: false })) break; }
   j.say('YouTube: setting the time');
   await t.click(`${D} #second-container-expand-button`); await sleep(2000);
@@ -544,8 +557,26 @@ async function youtube(t: Tab, j: Job): Promise<Posted> {
   j.say('YouTube: scheduling');
   if (j.signal.aborted) throw new ReelError('Stopped. A draft stays in Studio.');
   await t.click(`${D} #done-button`, { scroll: false });
-  await sleep(9000);
-  if (!set.id) return { status: 'scheduled', note: 'Scheduled; open Studio once to check it.' };
+  // Studio can answer Schedule with a checks warning, or stay open while it saves: wait for the window to close or say it's scheduled.
+  for (let i = 0; i < 20; i++) {
+    await sleep(3000);
+    const w = await t.ev(() => {
+      const vis = (e: Element | null) => !!e && (e as HTMLElement).getBoundingClientRect().width > 0;
+      const up = document.querySelector('ytcp-uploads-dialog'), btn = up?.querySelector('#done-button') ?? null;
+      const said = [...document.querySelectorAll<HTMLElement>('ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog, tp-yt-paper-dialog')].filter(vis).map((d) => d.innerText).join(' ');
+      return { open: vis(btn), done: /Video scheduled|scheduled/i.test(said), warn: /Schedule anyway/i.test(said) };
+    });
+    if (w.done || !w.open) break;
+    if (w.warn) { await t.click('ytcp-button, button, tp-yt-paper-button', { text: 'Schedule anyway', seconds: 5 }).catch(() => undefined); continue; }
+    if (i === 5) await t.click(`${D} #done-button`, { scroll: false }).catch(() => undefined);
+  }
+  await sleep(4000);
+  if (!set.id) { // no id to open its page: read its row in the Shorts list instead
+    await t.go(`https://studio.youtube.com/channel/${acc.channelId}/videos/short`); await sleep(9000);
+    const now = await t.ev((title: string) => [...document.querySelectorAll<HTMLElement>('ytcp-video-row')].find((x) => x.innerText.includes(title))?.innerText.replace(/\s+/g, ' ') ?? '', title);
+    if (!/Scheduled/i.test(now)) throw new ReelError(`Studio’s list says “${/Draft|Private|Public|Unlisted/i.exec(now)?.[0] ?? 'nothing'}” for it, not Scheduled. Look at it in Studio.`);
+    return { status: 'scheduled', note: `${day} at ${hm} (India); Studio’s list shows it Scheduled.` };
+  }
   await t.go(`https://studio.youtube.com/video/${set.id}/edit`);
   await sleep(9000);
   const ed = await t.ev(() => ({ title: document.querySelector<HTMLElement>('#title-textarea #textbox')?.innerText ?? '', vis: (document.querySelector<HTMLElement>('ytcp-video-metadata-visibility')?.innerText ?? '').replace(/\s+/g, ' ') }));
