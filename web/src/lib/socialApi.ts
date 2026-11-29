@@ -19,7 +19,7 @@ export interface Episode {
   story: { brief: string; hookStyle: string; options: StoryOption[]; picked: StoryOption | null };
   script: Script | null; checks: Check[]; cast: Cast[]; screens: { id: string; kind: string; title: string; png: string }[];
   storyboard: { prompts: string[]; chars: number[]; checks: Check[]; quoteUsd: number | null; usualUsd?: number; refs: { images: string[]; audio: string[]; video: string }[] } | null;
-  render: { parts: { versions: Version[]; picked: number | null }[]; provider: 'topview' | 'kie'; lead?: { v: number; key: string; file: string; doubt?: string } };
+  render: { parts: { versions: Version[]; picked: number | null }[]; provider: 'topview' | 'kie' | 'higgsfield'; lead?: { v: number; key: string; file: string; doubt?: string } };
   review: (Review | null)[]; studio?: StudioState | null;
   edit: { studioSig?: string; partFiles?: string[]; options: { musicDb: number; trimStart: number; trimEnd: number; dropShots: { part: number; shot: number }[]; brighten?: { part: number; shot: number }[]; trims?: { part: number; shot: number; in: number; out: number }[]; screenOn?: Record<string, string>; screens: Record<string, { on: boolean; f0?: number; f1?: number; motion?: string }>; captionFixes: [string, string][] }; final: string | null; seconds?: number; lufs?: number; peak?: number; version: number; checks: Check[]; previews?: string[]; screenStats?: Record<string, any> };
   cover: { candidates: { t: number; file: string }[]; picked: string | null }; pack: Pack | null;
@@ -90,12 +90,19 @@ export const socialApi = {
   postingOpen: (platform: string) => call('POST', '/posting/open', { platform }),
   postingClose: () => call('POST', '/posting/close'),
   key: (name: string, key: string) => call<{ set: boolean }>('PUT', `/keys/${name}`, { key }),
+  gen: () => call<GenState>('GET', '/gen'),
+  genSet: (b: { pictures?: Gen; videos?: Gen; hfUsd?: number | null }) => call<GenState>('PUT', '/gen', b),
+  hfLogin: () => call<{ ok: boolean }>('POST', '/gen/higgsfield/login'),
   block: (at: string, why: string | null) => call<{ slots: Slot[] }>('POST', '/slots/block', { at, why }),
 };
 export const stillUrl = (id: string, part: number, shot: number, v: string) => `/api/social/episodes/${encodeURIComponent(id)}/still?part=${part}&shot=${shot}&v=${encodeURIComponent(v)}`;
 export const epFileUrl = (id: string, path: string, download = false) => `/api/social/episodes/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}${download ? '&download=1' : ''}`;
 export const seriesFileUrl = (path: string) => `/api/social/series/file?path=${encodeURIComponent(path)}`;
 export const usd = (n: number) => `$${n.toFixed(2)}`;
+/** Who draws the pictures and who renders the videos. */
+export type Gen = 'topview' | 'kie' | 'higgsfield';
+export const GEN_NAME: Record<Gen, string> = { topview: 'TopView', kie: 'kie.ai', higgsfield: 'Higgsfield' };
+export interface GenState { pictures: Gen; videos: Gen; hfUsd: number | null; higgsfield?: { credits: number; plan: string } | null }
 
 export const STAGE_INFO: Record<StageId, { name: string; what: string; gate?: string }> = {
   story: { name: 'Story', what: 'Four ideas with their hooks, or your own', gate: 'You pick' },

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, Archive, ArrowLeft, CalendarClock, Check as CheckIcon, Clapperboard, Copy, Download, Ellipsis, Film, ImageIcon, LayoutTemplate, Lightbulb, Loader2, MonitorSmartphone, PanelRightClose, PanelRightOpen, PenLine, RefreshCw, Trash2, Users, Volume2, X } from 'lucide-react';
-import { epFileUrl, saidDone, seriesFileUrl, socialApi, usd, voiceDrift, waitingSaid, type ChatState, type Check, type Episode, type Shot, type Slot, type StageId, type Version } from '../../lib/socialApi';
+import { epFileUrl, GEN_NAME, saidDone, seriesFileUrl, socialApi, usd, voiceDrift, waitingSaid, type ChatState, type Check, type Gen, type Episode, type Shot, type Slot, type StageId, type Version } from '../../lib/socialApi';
 import { lsGet, lsSet } from '../../lib/storage';
 import { useStore } from '../../store';
 import { Composer } from '../Composer';
 import { genUrl } from '../GenerationsView';
 import { VoiceCallBar } from '../VoiceCallBar';
 import { Markdown } from '../Markdown';
+import { StageWait } from './StageWait';
 import '../../styles/factory.css';
 
 /**
@@ -56,6 +57,19 @@ export function FactoryPage({ id, onBack, onKeys }: { id: string; onBack: () => 
   const [menu, setMenu] = useState<null | 'menu' | 'history' | 'spending'>(null);
   const [sure, setSure] = useState(false);
   const [open, setOpen] = useState(() => lsGet('zubiPanel') !== 'shut');
+  // The Zubi window's conversation lives here, so each tab's button knows which question is open.
+  const [chat, setChat] = useState<ChatState | null>(null);
+  const [chatErr, setChatErr] = useState<string | null>(null);
+  const [pick, setPick] = useState<number | null>(null);
+  const [going, setGoing] = useState(false);
+  const loadChat = useCallback(() => { socialApi.chat(id, null).then((c) => { setChat(c); setChatErr(null); }).catch((e) => setChatErr((e as Error).message)); }, [id]);
+  useEffect(() => {
+    loadChat();
+    const on = (e: Event) => { const d = (e as CustomEvent<{ type: string; episodeId: string }>).detail; if (d?.type === 'social' && d.episodeId === id) loadChat(); };
+    window.addEventListener('heyzubi:event', on);
+    const t = setInterval(loadChat, 8000);
+    return () => { window.removeEventListener('heyzubi:event', on); clearInterval(t); };
+  }, [id, loadChat]);
   const load = useCallback(() => { socialApi.get(id).then((r) => { setEp(r.episode); if (r.slots) setSlots(r.slots); setError(null); }).catch((e) => setError((e as Error).message)); }, [id]);
   useEffect(() => {
     load();
@@ -68,12 +82,16 @@ export function FactoryPage({ id, onBack, onKeys }: { id: string; onBack: () => 
   const now = ep ? activeTab(ep) : 'story';
   // The page follows the work; a tab you opened yourself stays until the work moves on.
   useEffect(() => { setTab(null); }, [now]);
+  useEffect(() => { setPick(null); }, [tab, now]);
   useEffect(() => { const on = () => { setOpen(true); lsSet('zubiPanel', ''); }; window.addEventListener('zubi:mention', on); return () => window.removeEventListener('zubi:mention', on); }, []);
   if (!ep) return <div className="social__state">{error ? <>{error} <button type="button" className="link-btn" onClick={onBack}>Back</button></> : 'Loading…'}</div>;
   const cur = TABS.find((t) => t.id === (tab ?? now))!, s = stateOf(ep, cur), run = ep.running ? ep.stages[ep.running] : null, at = TABS.findIndex((t) => t.id === now);
   const pct = ep.capUsd ? Math.min(100, (ep.spent / ep.capUsd) * 100) : 0;
   const act = async (fn: () => Promise<unknown>) => { try { await fn(); } catch (e) { setError((e as Error).message); } };
   const V = VIEWS[cur.id];
+  const asks = chat?.messages.slice().reverse().find((m) => m.data.proposals?.some((p) => p.state === 'open'))?.data.proposals?.filter((p) => p.state === 'open') ?? [];
+  const g = gateOf(ep, cur.id, asks, pick), ready = !!g.ask && !g.needPick && !chat?.busy && !going;
+  const go = () => { if (!g.ask || !g.say) return; setGoing(true); void act(async () => { setChat(await socialApi.say(id, g.say!, null)); setPick(null); load(); }).finally(() => setGoing(false)); };
   return (
     <div className="fx">
       <header className="fx__head">
@@ -103,12 +121,23 @@ export function FactoryPage({ id, onBack, onKeys }: { id: string; onBack: () => 
       <div className="fx__body">
         <main className="fx__main">
           {error && <div className="social__note is-bad" role="alert"><AlertTriangle size={15} aria-hidden /><span>{error}</span><button type="button" className="link-btn" onClick={() => setError(null)}>Dismiss</button></div>}
-          <div className="fx__title"><h2>{cur.name}</h2><span className={`fx__chip is-${s}`}>{s === 'needs' ? 'Waiting for your answer' : SAYS[s]}</span>{s !== 'todo' && cur.next !== 'Done' && <small>Next: {cur.next}</small>}<p>{cur.what}</p></div>
-          {run && cur.stages.includes(ep.running!) && <div className="fx__run"><Loader2 size={14} className="spin" aria-hidden /> {run.progress ?? 'Working'}</div>}
+          <div className="fx__title"><h2>{cur.name}</h2><span className={`fx__chip is-${s}`}>{s === 'needs' ? 'Waiting for your answer' : SAYS[s]}</span>{s !== 'todo' && cur.next !== 'Done' && <small>Next: {cur.next}</small>}
+            <span className="fx__sp" />
+            <button type="button" className={`btn btn--sm ${g.done ? 'btn--secondary fx__go is-done' : 'btn--primary fx__go'}`} disabled={!ready} title={g.done ? undefined : !g.ask ? 'Active when Zubi asks for this in the Zubi window' : g.needPick ? g.needPick : chat?.busy ? `${chat.agent} is still working` : undefined} onClick={go}>
+              {going ? <Loader2 size={13} className="spin" aria-hidden /> : g.done ? <CheckIcon size={13} aria-hidden /> : null}{g.label}
+            </button>
+            <p>{cur.what}</p></div>
+          {(cur.id === 'storyboard' || cur.id === 'render') && <label className="fx__prov"><span>Renders on</span>
+            <select className="text-input" value={ep.render.provider} disabled={!!ep.running} aria-label="Where this episode renders" onChange={(e) => void act(async () => { await socialApi.provider(ep.id, e.target.value); load(); })}>
+              {(['topview', 'kie', 'higgsfield'] as Gen[]).map((k) => <option key={k} value={k}>{GEN_NAME[k]}</option>)}
+            </select>
+            <small>Each part is priced there before it starts. Changing it asks the price again.</small></label>}
+          {/* While this step works: a scene of its own work (StageWait); what the step has made already stays below it. */}
+          {run && cur.stages.includes(ep.running!) && <StageWait key={`${cur.id}-${ep.running}`} ep={ep} tab={cur.id} progress={run.progress ?? 'Working'} since={run.startedAt} />}
           {cur.stages.some((k) => ep.stages[k].status === 'failed') && <div className="social__note is-bad"><AlertTriangle size={15} aria-hidden /><span>{cur.stages.map((k) => ep.stages[k].error).filter(Boolean).join(' ')}</span></div>}
-          <V ep={ep} slots={slots} />
+          {!(run && cur.stages.includes(ep.running!) && !hasWork(ep, cur.id)) && <V ep={ep} slots={slots} pick={g.ask && g.picks ? pick : null} onPick={g.ask && g.picks ? setPick : undefined} />}
         </main>
-        {open && <ZubiPanel id={id} ep={ep} onChange={load} onShut={() => { setOpen(false); lsSet('zubiPanel', 'shut'); }} />}
+        {open && <ZubiPanel id={id} ep={ep} chat={chat} setChat={setChat} loadErr={chatErr} onChange={load} onShut={() => { setOpen(false); lsSet('zubiPanel', 'shut'); }} />}
       </div>
       {(menu === 'history' || menu === 'spending') && <div className="fx__sheet" role="dialog" aria-label={menu}><header><b>{menu === 'history' ? 'History' : 'Spending'}</b><button type="button" className="icon-btn" aria-label="Close" onClick={() => setMenu(null)}><X size={15} /></button></header><div>{menu === 'history'
         ? <ol className="fx__log">{ep.events.map((e) => <li key={e.id} className={`is-${e.kind}`}><time>{when(e.at)}</time><span>{e.stage && <b>{TABS.find((t) => t.stages.includes(e.stage as StageId))?.name ?? e.stage}: </b>}{e.text}</span></li>)}</ol>
@@ -117,8 +146,43 @@ export function FactoryPage({ id, onBack, onKeys }: { id: string; onBack: () => 
   );
 }
 
+/** Whether a step has something of its own to show yet; until then its waiting scene stands alone, without an empty placeholder. */
+function hasWork(ep: Episode, tab: TabId): boolean {
+  switch (tab) {
+    case 'story': return ep.story.options.length > 0;
+    case 'script': return !!ep.script;
+    case 'cast': return ep.cast.some((c) => c.image || c.voiceFile);
+    case 'screens': return ep.screens.length > 0;
+    case 'storyboard': return !!ep.storyboard;
+    case 'render': return ep.render.parts.some((p) => p.versions.length > 0);
+    case 'cover': return ep.cover.candidates.length > 0;
+    case 'schedule': return true;
+  }
+}
+
+// ---------- each tab's button: the open question in the Zubi window, answered with the same words ----------
+type Ask = NonNullable<ChatState['messages'][number]['data']['proposals']>[number];
+interface Gate { label: string; say?: string; ask?: Ask; done?: boolean; needPick?: string; picks?: boolean }
+function gateOf(ep: Episode, tab: TabId, asks: Ask[], pick: number | null): Gate {
+  const find = (k: string) => asks.find((a) => a.kind === k), st = (k: StageId) => ep.stages[k].status;
+  const plain = (kind: string, stage: StageId, label: string, done: string, say = 'approve'): Gate => { const a = find(kind); return !a && st(stage) === 'done' ? { label: done, done: true } : { label, ask: a, say }; };
+  switch (tab) {
+    case 'story': { const a = find('story'); if (!a && ep.story.picked) return { label: 'Story Picked', done: true }; return { label: pick ? `Build Script from Story ${pick}` : 'Build Script', ask: a, say: pick ? String(pick) : undefined, needPick: a && !pick ? 'Pick a story above first' : undefined, picks: true }; }
+    case 'script': return plain('script', 'script', 'Approve Script', 'Script Approved');
+    case 'cast': return plain('cast', 'cast', 'Approve Cast', 'Cast Approved');
+    case 'screens': case 'storyboard': { const a = find('storyboard'); return !a && st('storyboard') === 'done' ? { label: 'Render Approved', done: true } : { label: `Render Both Parts${a?.usd ? ` · up to ${usd(a.usd)}` : ''}`, ask: a, say: 'approve' }; }
+    case 'render': { const a = find('cut'); return !a && st('edit') === 'done' ? { label: 'Final Cut Approved', done: true } : { label: a?.label.includes('anyway') ? 'Approve Final Cut Anyway' : 'Approve Final Cut', ask: a, say: 'approve' }; }
+    case 'cover': {
+      const c = find('cover');
+      if (c || !ep.cover.picked) return { label: pick ? `Use Cover ${pick}` : 'Use This Cover', ask: c, say: pick ? `Cover ${pick}` : undefined, needPick: c && !pick ? 'Pick a cover frame first' : undefined, picks: true };
+      return plain('captions', 'package', 'Approve Captions', 'Captions Approved');
+    }
+    case 'schedule': return plain('schedule', 'schedule', 'Schedule Posts', 'Posts Scheduled', 'schedule');
+  }
+}
+
 // ---------- shared ----------
-interface VP { ep: Episode; slots: Slot[] }
+interface VP { ep: Episode; slots: Slot[]; pick?: number | null; onPick?: (n: number) => void }
 const Empty = ({ t }: { t: string }) => <div className="social__empty"><b>{t}</b></div>;
 function Checks({ list, title }: { list: Check[]; title: string }) {
   const [all, setAll] = useState(false);
@@ -132,11 +196,11 @@ function CopyIt({ text }: { text: string }) {
 }
 
 // ---------- 1 story ----------
-function StoryTab({ ep }: VP) {
+function StoryTab({ ep, pick, onPick }: VP) {
   if (!ep.story.options.length) return ep.story.picked ? <div className="fx__card"><h3>{ep.story.picked.title}</h3><p>{ep.story.picked.problem}</p></div> : <Empty t="Four stories are on their way" />;
   return <div className="fx__grid is-2">{ep.story.options.map((o, i) => {
     const on = ep.story.picked?.title === o.title;
-    return <article key={i} className={`fx__card is-pick${on ? ' is-on' : ''}${ep.story.picked && !on ? ' is-dim' : ''}`} title={ep.story.picked ? undefined : 'Put this number into the Zubi window'} onClick={() => { if (!ep.story.picked) mention(String(i + 1)); }}>
+    return <article key={i} className={`fx__card is-pick${on ? ' is-on' : ''}${pick === i + 1 ? ' is-sel' : ''}${ep.story.picked && !on ? ' is-dim' : ''}`} aria-pressed={onPick ? pick === i + 1 : undefined} title={ep.story.picked ? undefined : onPick ? 'Pick this story' : 'Put this number into the Zubi window'} onClick={() => { if (!ep.story.picked) { if (onPick) onPick(i + 1); else mention(String(i + 1)); } }}>
       <header><em>{i + 1}</em><h3>{o.title}</h3>{on && <span className="fx__chip is-done">Picked</span>}</header>
       <small>{o.trade} · {o.aiEmployee} AI Employee</small>
       <blockquote>“{o.hookLine}” <cite>{o.hookSpeaker}</cite></blockquote><blockquote>“{o.secondLine}” <cite>{o.secondSpeaker}</cite></blockquote>
@@ -253,13 +317,13 @@ function RenderTab({ ep }: VP) {
 }
 
 // ---------- 7 cover ----------
-function CoverTab({ ep }: VP) {
+function CoverTab({ ep, pick, onPick }: VP) {
   const c = ep.cover, p = ep.pack;
   const [k, setK] = useState<'instagram' | 'facebook' | 'youtube' | 'whatsapp'>('instagram');
   if (!c.candidates.length) return <Empty t="Covers are pulled once the final cut is approved" />;
   const texts: Record<string, [string, string][]> = p ? { instagram: [['Caption', p.instagram], ['First comment', p.commentInstagram], ['Alt text', p.altText]], facebook: [['Caption', p.facebook], ['First comment', p.commentFacebook], ['Tags', p.facebookTags.join(', ')]], youtube: [['Title', p.youtubeTitle], ['Description', p.youtubeDescription], ['Pinned comment', p.youtubeComment ?? ''], ['Tags', p.youtubeTags.join(', ')]], whatsapp: [['Status line', p.whatsapp ?? '']] } : {};
   return <div className="fx__grid is-cover">
-    <section className="fx__card"><h3>Cover</h3><div className="fx__covers">{c.candidates.map((q, i) => <figure key={q.file} className={c.picked === q.file ? 'is-on' : c.picked ? 'is-dim' : ''} title={c.picked ? undefined : 'Put this number into the Zubi window'} onClick={() => { if (!c.picked) mention(`Cover ${i + 1}`); }}><img src={epFileUrl(ep.id, q.file)} alt={`Frame at ${q.t.toFixed(1)} seconds`} loading="lazy" /><figcaption><em>{i + 1}</em> {q.t.toFixed(1)} s{c.picked === q.file && <CheckIcon size={13} aria-hidden />}</figcaption></figure>)}</div></section>
+    <section className="fx__card"><h3>Cover</h3><div className="fx__covers">{c.candidates.map((q, i) => <figure key={q.file} className={c.picked === q.file ? 'is-on' : c.picked ? 'is-dim' : pick === i + 1 ? 'is-sel' : ''} aria-pressed={onPick ? pick === i + 1 : undefined} title={c.picked ? undefined : onPick ? 'Pick this cover' : 'Put this number into the Zubi window'} onClick={() => { if (!c.picked) { if (onPick) onPick(i + 1); else mention(`Cover ${i + 1}`); } }}><img src={epFileUrl(ep.id, q.file)} alt={`Frame at ${q.t.toFixed(1)} seconds`} loading="lazy" /><figcaption><em>{i + 1}</em> {q.t.toFixed(1)} s{c.picked === q.file && <CheckIcon size={13} aria-hidden />}</figcaption></figure>)}</div></section>
     <section className="fx__card"><header><h3>Captions</h3>{p && <div className="fx__seg" role="tablist">{(['instagram', 'facebook', 'youtube', 'whatsapp'] as const).filter((x) => p.platforms.includes(x)).map((x) => <button key={x} type="button" role="tab" aria-selected={k === x} onClick={() => setK(x)}>{({ instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', whatsapp: 'WhatsApp' } as const)[x]}</button>)}</div>}</header>
       {!p ? <p className="fx__fine">{ep.running === 'package' ? 'Being written' : 'They are written once a cover is picked.'}</p> : <>{(texts[k] ?? []).filter(([, t]) => t).map(([l, t]) => <div key={l} className="fx__text"><small>{l} <CopyIt text={t} /></small><p>{t}</p></div>)}<Checks list={p.checks} title="Caption rules" /><div className="fx__text"><small>Keywords used</small><p>{p.keywordPlaces.join('\n')}</p></div></>}
     </section>
@@ -284,28 +348,20 @@ const VIEWS: Record<TabId, (p: VP) => ReactNode> = { story: StoryTab, script: Sc
 
 // ---------- the Zubi window ----------
 const PIC = /\[Attached picture: ([^\s\]]+) — [^\]]*\]/g;
-function ZubiPanel({ id, ep, onChange, onShut }: { id: string; ep: Episode; onChange: () => void; onShut: () => void }) {
-  const [chat, setChat] = useState<ChatState | null>(null);
+function ZubiPanel({ id, ep, chat, setChat, loadErr, onChange, onShut }: { id: string; ep: Episode; chat: ChatState | null; setChat: (c: ChatState) => void; loadErr: string | null; onChange: () => void; onShut: () => void }) {
   const bot = useStore((s) => s.bots.find((b) => b.isPrimary));
-  const [err, setErr] = useState<string | null>(null);
+  const [sendErr, setErr] = useState<string | null>(null);
+  const err = sendErr ?? loadErr;
   const [sending, setSending] = useState(false);
   const [w, setW] = useState(() => Math.min(620, Math.max(300, Number(lsGet('zubiWidth')) || 400)));
   const stick = useRef(true), end = useRef<HTMLDivElement>(null);
-  const load = useCallback(() => { socialApi.chat(id, null).then(setChat).catch((e) => setErr((e as Error).message)); }, [id]);
-  useEffect(() => {
-    load();
-    const on = (e: Event) => { const d = (e as CustomEvent<{ type: string; episodeId: string }>).detail; if (d?.type === 'social' && d.episodeId === id) load(); };
-    window.addEventListener('heyzubi:event', on);
-    const t = setInterval(load, 8000);
-    return () => { window.removeEventListener('heyzubi:event', on); clearInterval(t); };
-  }, [id, load]);
   const last = chat?.messages[chat.messages.length - 1]?.id, working = chat?.busy ?? null, step = chat?.step ?? null;
   useEffect(() => { if (stick.current) end.current?.scrollIntoView({ block: 'nearest' }); }, [last, working, step?.text, chat?.did.length]);
   useEffect(() => { stick.current = true; end.current?.scrollIntoView({ block: 'nearest' }); }, [last]);
   const send = useCallback(async (t: string) => {
     setErr(null); setSending(true);
     try { setChat(await socialApi.say(id, t, null)); onChange(); } finally { setSending(false); }
-  }, [id, onChange]);
+  }, [id, onChange, setChat]);
   // Corrections kept from before are sent once Zubi is free.
   const ready = !!chat && !working && !sending;
   useEffect(() => { const q = waitingSaid(id); if (ready && q.length) { saidDone(id, q.length); void send(q.join('\n')).catch((e) => { setErr((e as Error).message); window.dispatchEvent(new CustomEvent('zubi:mention', { detail: q.join('\n') })); }); } }, [ready, id, send]);

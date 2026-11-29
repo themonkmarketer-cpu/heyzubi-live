@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Archive, ArrowLeft, Check as CheckIcon, Clapperboard, Download, KeyRound, Loader2, Plus, X } from 'lucide-react';
-import { epFileUrl, socialApi, STAGE_INFO, STAGES, usd, type Brief, type Home, type Posting, type StageId, type StageStatus } from '../../lib/socialApi';
+import { epFileUrl, GEN_NAME, socialApi, STAGE_INFO, STAGES, usd, type Brief, type Gen, type GenState, type Home, type Posting, type StageId, type StageStatus } from '../../lib/socialApi';
 import { lsGet, lsSet } from '../../lib/storage';
 import { useStore } from '../../store';
 import { Modal } from '../modals/Modal';
@@ -112,8 +112,7 @@ function HomePage({ home, onOpen, onNew, onKeys, reload }: { home: Home; onOpen:
         <div className="scard is-wide"><b>{nextFree ? nextFree.label : 'None'}</b><span>next free slot{nextFree ? ` · ${nextFree.us}` : ''}</span></div>
       </section>
 
-      <h2 className="social__h2">Episodes</h2>
-      {live.length === 0 ? <div className="social__empty"><Clapperboard size={26} aria-hidden /><b>No episode is being made here yet</b><span>Start Episode {home.next}: you get four stories to pick from in about a minute.</span><button type="button" className="btn btn--primary btn--sm" disabled={!home.ready} onClick={onNew}>New episode</button></div>
+      <HomeTabs home={home} onOpen={onOpen} reload={reload} first={{ label: 'Video generation', count: live.length, body: live.length === 0 ? <div className="social__empty"><Clapperboard size={26} aria-hidden /><b>No episode is being made here yet</b><span>Start Episode {home.next}: you get four stories to pick from in about a minute.</span><button type="button" className="btn btn--primary btn--sm" disabled={!home.ready} onClick={onNew}>New episode</button></div>
         : (
           <ul className="social__list">
             {live.map((e) => {
@@ -133,9 +132,7 @@ function HomePage({ home, onOpen, onNew, onKeys, reload }: { home: Home; onOpen:
               );
             })}
           </ul>
-        )}
-
-      <HomeTabs home={home} onOpen={onOpen} reload={reload} />
+        ) }} />
       {home.episodes.some((e) => e.archived) && <><h2 className="social__h2">Put away</h2><ul className="social__list">{home.episodes.filter((e) => e.archived).map((e) => <li key={e.id}><button type="button" className="sep is-idle" onClick={() => onOpen(e.id)}><span className="sep__pic"><Archive size={18} aria-hidden /></span><span className="sep__main"><b>Episode {e.num}: {e.title}</b></span></button></li>)}</ul></>}
     </div>
   );
@@ -171,13 +168,54 @@ function Keys({ home, onClose, onSaved }: { home: Home; onClose: () => void; onS
       <div className="modal__header"><div className="modal__title">Connections</div><button type="button" className="modal__close" onClick={close} aria-label="Close"><Icon name="close" size={14} opacity={0.68} /></button></div>
       <div className="social-modal__body">
         <KeyRow name="topview" title="TopView" set={home.keys.topview} about="Pictures and renders (first choice). Make a key at platform.topview.ai with models:generate and requests:read. It is checked with a free call before it is saved." onSaved={onSaved} />
-        <KeyRow name="kie" title="kie.ai" set={home.keys.kie} about="The fallback for renders, used only when you choose it on the Render stage. About $4.20 a part, from the credits you have there. It is checked with a free call before it is saved." onSaved={onSaved} />
+        <KeyRow name="kie" title="kie.ai" set={home.keys.kie} about="Pictures and renders when you choose it below: about $4.20 a part and $0.09 a picture, from the credits you have there. It is checked with a free call before it is saved." onSaved={onSaved} />
+        <GenRow home={home} onOpened={close} />
         <div className="skey"><div><b>ElevenLabs</b><small>Voices, through Zubi’s Composio. Nothing to add here.</small></div></div>
         <div className="skey"><div><b>Writing and checking</b><small>Zubi’s own Claude subscription.</small></div></div>
         <PostingRow onOpened={close} />
         <p className="social__fine">Keys stay on the server, readable only by HeyZubi, and are never shown again.</p>
       </div>
     </Modal>
+  );
+}
+/** Who draws the pictures and who renders the videos, and Higgsfield's sign-in (in a browser on Zubi's screen, by the owner). */
+function GenRow({ home, onOpened }: { home: Home; onOpened: () => void }) {
+  const [g, setG] = useState<GenState | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [rate, setRate] = useState('');
+  const load = useCallback(() => { socialApi.gen().then((x) => { setG(x); setRate((r) => r || (x.hfUsd ? String(x.hfUsd) : '')); }).catch((e) => setMsg((e as Error).message)); }, []);
+  useEffect(() => { load(); const t = setInterval(load, 10_000); return () => clearInterval(t); }, [load]);
+  const set = async (b: Parameters<typeof socialApi.genSet>[0]) => { setMsg(null); try { const n = await socialApi.genSet(b); setG((o) => ({ ...n, higgsfield: o?.higgsfield })); } catch (e) { setMsg((e as Error).message); } };
+  const can = (k: Gen) => (k === 'topview' ? home.keys.topview : k === 'kie' ? home.keys.kie : !!g?.higgsfield);
+  const why = (k: Gen) => (can(k) ? '' : k === 'higgsfield' ? ' (sign in below)' : ' (add its key above)');
+  const pick = (what: 'pictures' | 'videos', label: string) => (
+    <label className="skey__row skey__post"><span>{label}</span>
+      <select className="text-input" value={g?.[what] ?? 'topview'} disabled={!g} aria-label={`${label} provider`} onChange={(e) => void set({ [what]: e.target.value as Gen })}>
+        {(['topview', 'kie', 'higgsfield'] as Gen[]).map((k) => <option key={k} value={k} disabled={!can(k) && g?.[what] !== k}>{GEN_NAME[k]}{why(k)}</option>)}
+      </select></label>);
+  const login = async () => {
+    setMsg(null);
+    try {
+      await socialApi.hfLogin();
+      const st = useStore.getState(), zubi = st.bots.find((b) => b.isPrimary);
+      if (zubi && st.selectedBotId !== zubi.id) st.selectBot(zubi.id);
+      st.set({ viewerOpen: true, viewerMode: 'control', viewerHint: 'Sign in to Higgsfield here yourself, then press Continue on its “Connect Higgsfield CLI” page. It shows under Connections a few seconds later.' });
+      onOpened();
+    } catch (e) { setMsg((e as Error).message); }
+  };
+  const hf = g?.higgsfield;
+  return (
+    <div className="skey"><div><b>Pictures and videos</b><small>Who draws the cast’s pictures and who renders the parts. A new episode renders with the Videos choice; one already started keeps its own, which you can change on its Render step. Every job is priced first and checked against the episode’s limit.</small></div>
+      {pick('pictures', 'Pictures')}
+      {pick('videos', 'Videos')}
+      <div className="skey__row skey__post"><span>Higgsfield{hf ? ` · ${hf.credits} credits${hf.plan ? `, ${hf.plan} plan` : ''}` : ''}</span>{hf ? <span className="spill is-done"><CheckIcon size={11} aria-hidden /> Signed in</span> : <span className="spill">Not signed in</span>}<button type="button" className="btn btn--secondary btn--sm" disabled={!g} onClick={() => void login()}>{hf ? 'Sign in again' : 'Sign in'}</button></div>
+      <form className="skey__row" onSubmit={(e) => { e.preventDefault(); const n = Number(rate); if (n > 0) void set({ hfUsd: n }); }}>
+        <input className="text-input" inputMode="decimal" value={rate} placeholder="What one Higgsfield credit costs you, in $ (e.g. 0.06)" aria-label="Higgsfield credit price in dollars" onChange={(e) => setRate(e.target.value.replace(/[^\d.]/g, ''))} />
+        <button type="submit" className="btn btn--primary btn--sm" disabled={!(Number(rate) > 0) || Number(rate) === g?.hfUsd}>Save</button>
+      </form>
+      <small className="social__fine">{g?.hfUsd ? `One credit is $${g.hfUsd}: a 30-second part at 480p takes 90 credits (about ${usd(90 * g.hfUsd)}), a picture 1.5 to 3.` : 'Higgsfield prices in credits, so HeyZubi needs what a credit costs you before it renders there; that keeps each episode’s dollar limit.'}</small>
+      {msg && <div className="card__error">{msg}</div>}
+    </div>
   );
 }
 /** The Chrome on Hermes that schedules: signed in to by the owner, by hand, on the screen. */

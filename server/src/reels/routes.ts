@@ -14,8 +14,8 @@ import { enqueue } from '../agent/loop.js';
 import { giveToHermes } from '../engine.js';
 import { env } from '../env.js';
 import { packChecks } from './checks.js';
-import { accounts, browserOpen, closeBrowser, openForSignIn, PLATFORMS, postingBusy, signedIn, type Platform } from './poster.js';
-import { kieCheck, tvCheck, ProviderError } from './providers.js';
+import { accounts, browserOpen, closeBrowser, openForSignIn, openUrlForSignIn, PLATFORMS, postingBusy, signedIn, type Platform } from './poster.js';
+import { genPrefs, GENS, hfLogin, hfStatus, kieCheck, setGenPrefs, tvCheck, ProviderError, type Gen } from './providers.js';
 import { chat, decide, editShot, send, stopChat, tidyLooks } from './agent.js';
 import { partFile } from './edit.js';
 import { grab } from './media.js';
@@ -69,6 +69,18 @@ socialApi.put('/keys/:name', async (c) => {
   if (v) { try { await (name === 'topview' ? tvCheck() : kieCheck()); } catch (e) { setKey(name, before); throw e; } }
   return c.json({ ok: true, set: !!v });
 });
+// Who draws the pictures and who renders the videos; Higgsfield's sign-in and credits.
+socialApi.get('/gen', async (c) => c.json({ ...genPrefs(), higgsfield: await hfStatus().catch(() => null) }));
+socialApi.put('/gen', async (c) => {
+  const b = await body(c), ok = (x: unknown) => GENS.includes(x as Gen);
+  if ((b.pictures !== undefined && !ok(b.pictures)) || (b.videos !== undefined && !ok(b.videos))) throw new ReelError('No such provider.');
+  const rate = b.hfUsd === undefined ? undefined : b.hfUsd === null || b.hfUsd === '' ? null : Number(b.hfUsd);
+  if (rate !== undefined && rate !== null && !(rate > 0 && rate < 5)) throw new ReelError('A credit’s price is a dollar amount above 0, like 0.06.');
+  if ((b.pictures === 'kie' || b.videos === 'kie') && !getKey('kie')) throw new ReelError('Add kie.ai’s key first.');
+  if ((b.pictures === 'topview' || b.videos === 'topview') && !getKey('topview')) throw new ReelError('Add TopView’s key first.');
+  return c.json(setGenPrefs({ ...(b.pictures ? { pictures: b.pictures } : {}), ...(b.videos ? { videos: b.videos } : {}), ...(rate !== undefined ? { hfUsd: rate } : {}) }));
+});
+socialApi.post('/gen/higgsfield/login', async (c) => { await hfLogin(openUrlForSignIn); return c.json({ ok: true }); });
 socialApi.post('/slots/block', async (c) => { const b = await body(c); if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(String(b.at))) throw new ReelError('No such slot.'); blockSlot(String(b.at), b.why ? String(b.why) : null); return c.json({ slots: slots(c.get('user').id, 10) }); });
 
 socialApi.post('/episodes', async (c) => {
@@ -78,6 +90,7 @@ socialApi.post('/episodes', async (c) => {
   if (!(num > 0 && num < 1000)) throw new ReelError('Give the episode a number.');
   if (listEpisodes(u).some((x) => x.num === num) || series().history.some((h) => h.num === num)) throw new ReelError(`Episode ${num} already exists.`);
   const e = newEpisode(u, { num, brief: String(b.brief ?? '').trim().slice(0, 1500), hookStyle: String(b.hookStyle ?? '').slice(0, 120), capUsd: 0 });
+  { const v = genPrefs().videos; if (v !== 'topview') patch(e.id, (x) => { x.render.provider = v; }); }
   log(e.id, null, 'info', `Episode ${num} started`);
   await start(e.id, 'story');
   return c.json({ episode: full(getEpisode(e.id)!) });
@@ -182,7 +195,7 @@ socialApi.post('/episodes/:id/render/quote', async (c) => { const e = mine(c), w
 socialApi.post('/episodes/:id/retake/quote', async (c) => { const e = mine(c), b = await body(c); return c.json(await quoteRetake(e.id, Number(b.part) === 2 ? 2 : 1, b.shot ? Number(b.shot) : undefined, STR(b.note, 500))); });
 socialApi.post('/episodes/:id/retake', async (c) => { const e = mine(c), b = await body(c); await retake(e.id, { part: Number(b.part) === 2 ? 2 : 1, shot: b.shot ? Number(b.shot) : undefined, note: STR(b.note, 500), confirmUsd: Number(b.confirmUsd) }); return c.json({ episode: full(getEpisode(e.id)!) }); });
 socialApi.post('/episodes/:id/version', async (c) => { const e = mine(c), b = await body(c); if (isRunning(e.id)) throw new ReelError('Wait for the running stage to finish.'); pickVersion(e.id, Number(b.part) === 2 ? 2 : 1, Number(b.v)); return c.json({ episode: full(getEpisode(e.id)!) }); });
-socialApi.post('/episodes/:id/provider', async (c) => { const e = mine(c), b = await body(c); patch(e.id, (x) => { x.render.provider = b.provider === 'kie' ? 'kie' : 'topview'; }); return c.json({ episode: full(getEpisode(e.id)!) }); });
+socialApi.post('/episodes/:id/provider', async (c) => { const e = mine(c), b = await body(c); patch(e.id, (x) => { x.render.provider = b.provider === 'kie' || b.provider === 'higgsfield' ? b.provider : 'topview'; }); return c.json({ episode: full(getEpisode(e.id)!) }); });
 const CLIP_MAX = 200 * 1024 * 1024;
 socialApi.put('/episodes/:id/import/:part', async (c) => {
   const e = mine(c), part = c.req.param('part') === '2' ? 2 : 1;

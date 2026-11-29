@@ -70,3 +70,9 @@
 .zp .composer-area { padding: 8px 10px 10px; border-top: 1px solid var(--color-border-tertiary); } .zp .composer__right { gap: 6px; } .zp .composer__input::placeholder { white-space: nowrap; } .composer__hint { max-width: 960px; margin: 0 auto 7px; padding: 0 12px; font-size: 12px; line-height: 16px; color: var(--color-text-tertiary); }
 @media (max-width: 1180px) { .fx__card.is-video { flex-direction: column; } .fx__vid { width: 100%; max-height: 420px; } .fx__grid.is-cover { grid-template-columns: 1fr; } }
 @media (max-width: 860px) { .fx__body { flex-direction: column; } .zp { width: 100% !important; height: 46%; border-left: 0; border-top: 1px solid var(--color-border-tertiary); } .zp__edge { display: none; } .fx__grid.is-2 { grid-template-columns: 1fr; } .fx__card.is-video { flex-direction: row; } .fx__vid { width: 44%; } .fx__line small { display: none; } .fx__line button { min-width: 62px; } .fx__money i { display: none; } }
+/* Each tab's button: greyed until Zubi asks for it in the Zubi window, then it answers with the same words. */
+.fx__go { white-space: nowrap; } .fx__go:disabled { opacity: 0.45; cursor: not-allowed; } .fx__go.is-done:disabled { opacity: 0.7; }
+.fx__go svg { margin-right: 6px; vertical-align: -2px; }
+.fx__card.is-sel { border-color: var(--color-primary); box-shadow: 0 0 0 1px var(--color-primary); } .fx__covers .is-sel { border-color: var(--color-primary); }
+/* Where this episode renders: TopView, kie.ai or Higgsfield. */
+.fx__prov { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 2px 0 10px; font-size: 13px; } .fx__prov > span { color: var(--color-text-secondary); } .fx__prov select { width: auto; min-width: 140px; } .fx__prov small { color: var(--color-text-tertiary); font-size: 12px; }

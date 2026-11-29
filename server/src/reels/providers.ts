@@ -1,6 +1,7 @@
 // Generation: the TopView Platform API first, kie.ai as the fallback, ElevenLabs voices through Zubi's Composio.
 // The spend rules are the series' own: a free quote before every paid job, the worst case checked against what the owner
 // approved, and every job written to a log before it is sent, so a dropped connection never loses or repeats a payment.
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { TokenExpired, zubiComposio } from '../panels.js';
@@ -167,6 +168,172 @@ export async function kieWait(task: string, estimate: number, onStatus: (s: stri
     if (d.state === 'fail') throw new ReelError(`The job failed at kie.ai: ${String(d.failMsg ?? 'no reason given').slice(0, 200)}`);
   }
   throw new ReelError('Still running after 40 minutes. Press Continue to keep waiting for the same job.');
+}
+
+// ---------- the owner's choice: who draws the pictures and who renders the videos ----------
+export type Gen = 'topview' | 'kie' | 'higgsfield';
+export const GENS: Gen[] = ['topview', 'kie', 'higgsfield'];
+export const GEN_NAME: Record<Gen, string> = { topview: 'TopView', kie: 'kie.ai', higgsfield: 'Higgsfield' };
+export interface GenPrefs { pictures: Gen; videos: Gen; /** What one Higgsfield credit costs the owner, so an episode's dollar limit holds there too. */ hfUsd: number | null }
+const prefsFile = () => path.join(socialDir(), 'providers.json');
+const asGen = (x: unknown): Gen => (GENS.includes(x as Gen) ? (x as Gen) : 'topview');
+export function genPrefs(): GenPrefs {
+  try { const p = JSON.parse(fs.readFileSync(prefsFile(), 'utf8')); return { pictures: asGen(p.pictures), videos: asGen(p.videos), hfUsd: Number(p.hfUsd) > 0 ? Number(p.hfUsd) : null }; }
+  catch { return { pictures: 'topview', videos: 'topview', hfUsd: null }; }
+}
+export function setGenPrefs(p: Partial<GenPrefs>): GenPrefs {
+  const cur = genPrefs(), n: GenPrefs = { pictures: p.pictures ? asGen(p.pictures) : cur.pictures, videos: p.videos ? asGen(p.videos) : cur.videos, hfUsd: p.hfUsd === undefined ? cur.hfUsd : p.hfUsd && p.hfUsd > 0 ? p.hfUsd : null };
+  ensureDir(prefsFile()); fs.writeFileSync(prefsFile(), JSON.stringify(n, null, 2), { mode: 0o600 });
+  return n;
+}
+
+// ---------- kie.ai pictures (Nano Banana 2, the same model TopView draws with) ----------
+/** The most a 2K picture takes there, in credits; what it really took is recorded when it is done. */
+export const KIE_IMAGE_CREDITS = 18;
+export async function kieImageSubmit(body: any, maxUsd: number, idem: string): Promise<{ task: string; estimate: number }> {
+  const estimate = KIE_IMAGE_CREDITS * KIE_USD;
+  if (estimate > maxUsd + 1e-6) throw new ReelError(`Not started: kie.ai could take about $${estimate.toFixed(2)}, above the $${maxUsd.toFixed(2)} left of what you approved.`);
+  const have = await kieCheck();
+  if (have < KIE_IMAGE_CREDITS) throw new ReelError(`Not started: kie.ai has ${have} credits and a picture needs up to ${KIE_IMAGE_CREDITS}. Top up there, or draw on another provider.`);
+  const l = await withLinks(body);
+  logLine({ event: 'submit', provider: 'kie', model: 'nano-banana-2', idem, estimate });
+  const d = await kie('POST', '/api/v1/jobs/createTask', { model: 'nano-banana-2', input: { prompt: l.prompt, image_input: l.images ?? [], aspect_ratio: l.aspect_ratio, resolution: '2K', output_format: 'png' } }).catch((e: ProviderError) => {
+    logLine({ event: 'submit_error', provider: 'kie', idem, error: e.message });
+    if (e.transient && (e.status === 0 || e.status >= 500)) throw new ReelError('kie.ai’s answer was lost, so the picture may be on its way. Look at kie.ai’s logs before trying again, so it isn’t paid twice.');
+    throw e;
+  });
+  logLine({ event: 'submitted', provider: 'kie', idem, task: d.taskId });
+  if (!d.taskId) throw new ReelError('kie.ai gave no job id. Check kie.ai before trying again.');
+  return { task: String(d.taskId), estimate };
+}
+
+// ---------- Higgsfield, through its own command-line tool ----------
+// It signs in with the owner's Higgsfield account in a browser (never a password here), and keeps that sign-in in HeyZubi's
+// data folder (the tool keeps it under its HOME, so HOME is that folder) so it survives a rebuild. Prices are in credits; the owner says what a credit costs them.
+export const HF_IMAGE = 'nano_banana_flash', HF_VIDEO = 'seedance_2_5';
+const hfConfig = () => path.join(path.dirname(socialDir()), 'higgsfield-cli');
+const hfBin = () => process.env.HIGGSFIELD_BIN || 'higgsfield';
+function hfRun(args: string[], o: { seconds?: number; signal?: AbortSignal } = {}): Promise<any> {
+  fs.mkdirSync(hfConfig(), { recursive: true, mode: 0o700 });
+  return new Promise((ok, no) => {
+    const child = spawn(hfBin(), [...args, '--json', '--no-color'], { env: { ...process.env, HOME: hfConfig(), XDG_CONFIG_HOME: path.join(hfConfig(), '.config') }, stdio: ['ignore', 'pipe', 'pipe'], signal: o.signal });
+    let out = '', err = '';
+    const t = setTimeout(() => child.kill('SIGTERM'), (o.seconds ?? 120) * 1000);
+    child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => { clearTimeout(t); no((e as NodeJS.ErrnoException).code === 'ENOENT' ? new ReelError('The Higgsfield tool isn’t installed on this computer yet.') : o.signal?.aborted ? new ReelError('Stopped.') : new ProviderError(`Higgsfield: ${e.message}`, 0, true)); });
+    child.on('close', (code) => {
+      clearTimeout(t);
+      if (o.signal?.aborted) return no(new ReelError('Stopped.'));
+      const said = (err || out).replace(/\s+/g, ' ').trim().slice(0, 240);
+      if (code !== 0) return no(/not authenticated|session expired|log ?in|unauthori[sz]ed|token|no workspace/i.test(said) ? new ReelError('Higgsfield isn’t signed in here: Reels Factory › Connections › Higgsfield › Sign in.') : /insufficient|not enough credits|credits/i.test(said) ? new ReelError(`Higgsfield: ${said}`) : new ProviderError(`Higgsfield: ${said || `stopped with code ${code}`}`, code ?? 0, false));
+      try { ok(JSON.parse(out)); } catch { ok(out.trim()); }
+    });
+  });
+}
+/** After a sign-in there may be no workspace chosen yet: the owner's own (or the only one) is chosen, as the owner would in a terminal. */
+async function hfWorkspace(): Promise<boolean> {
+  try {
+    const l = await hfRun(['workspace', 'list'], { seconds: 40 }), all: any[] = Array.isArray(l) ? l : [];
+    if (all.some((w) => w.is_selected)) return true;
+    const w = all.find((x) => x.user_role === 'owner') ?? (all.length === 1 ? all[0] : null);
+    if (!w?.id) return false;
+    await hfRun(['workspace', 'set', String(w.id)], { seconds: 40 });
+    return true;
+  } catch { return false; }
+}
+export async function hfStatus(): Promise<{ credits: number; plan: string } | null> {
+  for (let i = 0; i < 2; i++) {
+    try { const s = await hfRun(['account', 'status'], { seconds: 40 }); return { credits: Number(s.credits) || 0, plan: String(s.subscription_plan_type ?? '') }; }
+    catch (e) { if (!(e instanceof ReelError && /isn’t signed in|isn’t installed/.test(e.message))) throw e; if (i || /installed/.test(e.message) || !(await hfWorkspace())) return null; }
+  }
+  return null;
+}
+export function hfCreditUsd(): number {
+  const r = genPrefs().hfUsd;
+  if (!r) throw new ReelError('Higgsfield’s prices are in credits: say what one credit costs you under Connections › Higgsfield first, so the episode’s limit still holds.');
+  return r;
+}
+/** The references, as files: Higgsfield uploads them itself. They come from TopView's file store, as kie's links do. */
+async function hfFiles(urls: string[], dir: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const [i, u] of urls.entries()) { const ext = /\.(png|jpe?g|webp|mp3|wav|m4a|mp4|mov)(\?|$)/i.exec(u)?.[1]?.toLowerCase() ?? 'bin'; const f = path.join(dir, `ref${i + 1}.${ext}`); if (!fs.existsSync(f)) await download(u, f); out.push(f); }
+  return out;
+}
+/** `generate create --json` answers with a list of job ids (["af74…"]); an object is read too, in case that changes. */
+const hfJobId = (j: any): string => { const f = Array.isArray(j) ? j[0] : j; return typeof f === 'string' ? f.trim() : String(f?.id ?? f?.job_id ?? f?.jobs?.[0]?.id ?? ''); };
+async function hfSubmit(model: string, args: string[], maxUsd: number, idem: string, what: string): Promise<{ task: string; estimate: number }> {
+  const rate = hfCreditUsd();
+  const cost = Number((await hfRun(['generate', 'cost', model, ...args], { seconds: 300 }))?.credits);
+  if (!Number.isFinite(cost) || cost <= 0) throw new ReelError('Higgsfield gave no price, so nothing was started.');
+  const estimate = cost * rate;
+  if (estimate > maxUsd + 1e-6) throw new ReelError(`Not started: Higgsfield asks ${cost} credits (about $${estimate.toFixed(2)}), above the $${maxUsd.toFixed(2)} left of what you approved.`);
+  const st = await hfStatus();
+  if (!st) throw new ReelError('Higgsfield isn’t signed in here: Reels Factory › Connections › Higgsfield › Sign in.');
+  if (st.credits < cost) throw new ReelError(`Not started: Higgsfield has ${st.credits} credits and ${what} needs ${cost}. Top up there, or use another provider.`);
+  logLine({ event: 'submit', provider: 'higgsfield', model, idem, credits: cost, estimate });
+  // No repeat-safe key there either: an answer that is lost may mean a running job, so it is never sent again by itself.
+  const d = await hfRun(['generate', 'create', model, ...args], { seconds: 600 }).catch((e: Error) => {
+    logLine({ event: 'submit_error', provider: 'higgsfield', idem, error: e.message });
+    if (e instanceof ProviderError) throw new ReelError(`Higgsfield’s answer went wrong (${e.message.slice(0, 160)}); the job may be running. Look at Higgsfield before trying again, so it isn’t paid twice.`);
+    throw e;
+  });
+  const task = hfJobId(d);
+  logLine({ event: 'submitted', provider: 'higgsfield', idem, task });
+  if (!task) throw new ReelError('Higgsfield gave no job id. Check Higgsfield before trying again.');
+  return { task, estimate };
+}
+const hfDir = (idem: string) => path.join(socialDir(), 'tmp', `hf-${idem.replace(/[^\w-]/g, '_')}`);
+export async function hfImageSubmit(body: any, maxUsd: number, idem: string): Promise<{ task: string; estimate: number }> {
+  const l = await withLinks(body), files = await hfFiles(l.images ?? [], hfDir(idem));
+  return hfSubmit(HF_IMAGE, ['--prompt', l.prompt, '--aspect_ratio', l.aspect_ratio, '--resolution', '2k', ...files.flatMap((f) => ['--image-references', f])], maxUsd, idem, 'this picture');
+}
+export async function hfVideoSubmit(body: any, maxUsd: number, idem: string): Promise<{ task: string; estimate: number }> {
+  const l = await withLinks(body), c = l.content as any[], dir = hfDir(idem);
+  const pick = async (t: 'image_url' | 'video_url' | 'audio_url', flag: string) => (await hfFiles(c.filter((x) => x.type === t).map((x) => x[t].url), path.join(dir, t))).flatMap((f) => [flag, f]);
+  const media = [...await pick('image_url', '--image-references'), ...await pick('video_url', '--video-references'), ...await pick('audio_url', '--audio-references')];
+  return hfSubmit(HF_VIDEO, ['--prompt', c.find((x) => x.type === 'text')?.text ?? '', '--mode', 'omni_reference', '--duration', String(body.duration), '--resolution', body.resolution, '--aspect_ratio', body.ratio, '--generate_audio', 'true', ...media], maxUsd, idem, 'this part');
+}
+/** A free price for a part, before anything is sent (the same duration and size, without the references). */
+export async function hfVideoQuote(seconds: number, resolution = '480p'): Promise<number> {
+  const c = Number((await hfRun(['generate', 'cost', HF_VIDEO, '--prompt', 'price', '--mode', 't2v', '--duration', String(seconds), '--resolution', resolution, '--aspect_ratio', '9:16'], { seconds: 60 }))?.credits);
+  if (!Number.isFinite(c)) throw new ReelError('Higgsfield gave no price.');
+  return c * hfCreditUsd();
+}
+export async function hfWait(task: string, estimate: number, onStatus: (s: string) => void, signal?: AbortSignal): Promise<TaskResult> {
+  let last = '', fails = 0;
+  for (const until = Date.now() + 40 * 60_000; Date.now() < until; await sleep(15_000, signal)) {
+    let d: any;
+    try { d = await hfRun(['generate', 'get', task], { seconds: 60, signal }); fails = 0; }
+    catch (e) { if (!(e instanceof ProviderError) || ++fails > 10) throw e; continue; }
+    const j = Array.isArray(d) ? d[0] : d?.job ?? d, st = String(j?.status ?? '');
+    if (st !== last) { last = st; onStatus(st.replace(/_/g, ' ')); }
+    if (st === 'completed') {
+      const url = String(j.result_url ?? j.results?.[0]?.url ?? j.result?.url ?? '');
+      logLine({ event: 'completed', provider: 'higgsfield', task });
+      try { fs.rmSync(path.join(socialDir(), 'tmp'), { recursive: true, force: true }); } catch { /* only the uploaded copies */ }
+      return { outputs: [url], usd: estimate };
+    }
+    if (/fail|nsfw|cancel|error|reject/i.test(st)) { logLine({ event: 'failed', provider: 'higgsfield', task, status: st }); throw new ReelError(`The job failed at Higgsfield (${st.replace(/_/g, ' ')}).`); }
+  }
+  throw new ReelError('Still running after 40 minutes. Press Continue to keep waiting for the same job.');
+}
+/** The owner's sign-in: Higgsfield's login page opens on Zubi's screen; this waits until it is done. */
+let hfLoggingIn: ChildProcess | null = null;
+export function hfLogin(openUrl: (url: string) => Promise<void>): Promise<void> {
+  if (hfLoggingIn && hfLoggingIn.exitCode === null) throw new ReelError('Higgsfield’s sign-in is open already: finish it on the screen.');
+  fs.mkdirSync(hfConfig(), { recursive: true, mode: 0o700 });
+  const child = spawn(hfBin(), ['auth', 'login'], { env: { ...process.env, HOME: hfConfig(), XDG_CONFIG_HOME: path.join(hfConfig(), '.config'), BROWSER: 'true' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  hfLoggingIn = child;
+  const kill = setTimeout(() => child.kill('SIGTERM'), 10 * 60_000);
+  child.on('close', () => { clearTimeout(kill); if (hfLoggingIn === child) hfLoggingIn = null; });
+  return new Promise((ok, no) => {
+    let text = '', sent = false;
+    // It prints a sign-in page of its own (a file in this container) or a link; either opens in the window on Zubi's screen.
+    const look = (d: Buffer) => { text += d; const m = /(?:https|file):\/\/\S+/.exec(text); if (m && !sent) { sent = true; openUrl(m[0].replace(/[).,]+$/, '')).then(ok, no); } };
+    child.stdout.on('data', look); child.stderr.on('data', look);
+    child.on('error', (e) => no((e as NodeJS.ErrnoException).code === 'ENOENT' ? new ReelError('The Higgsfield tool isn’t installed on this computer yet.') : e));
+    child.on('close', (code) => { if (!sent) no(new ReelError(`Higgsfield’s sign-in didn’t start (${text.replace(/\s+/g, ' ').trim().slice(0, 160) || `code ${code}`}).`)); });
+  });
 }
 
 // ---------- voices (the owner's ElevenLabs, through Zubi's Composio) ----------

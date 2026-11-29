@@ -7,7 +7,7 @@ import { musts, packChecks, promptChecks, scriptChecks, spoken } from './checks.
 import { applyCut, buildStudioEdit, currentSig, studioReady } from './studio.js';
 import { buildEdit, coverScan, coverStills, partFile, reviewPart, shotStarts } from './edit.js';
 import { ffmpeg, probe, py } from './media.js';
-import { download, kieSubmit, kieWait, MODEL_IMAGE, MODEL_VIDEO, ProviderError, speak, tvQuote, tvSubmit, tvUpload, tvWait } from './providers.js';
+import { download, GEN_NAME, genPrefs, hfImageSubmit, hfVideoQuote, hfVideoSubmit, hfWait, HF_IMAGE, HF_VIDEO, KIE_CREDITS, KIE_USD, kieImageSubmit, kieSubmit, kieWait, MODEL_IMAGE, MODEL_VIDEO, ProviderError, speak, tvQuote, tvSubmit, tvUpload, tvWait, type Gen } from './providers.js';
 import { buildPrompt, imageBody, leadKey, named, refsFor, retakeBody, videoBody, videoKey, type PartRefs } from './prompts.js';
 import { buildScreens } from './screens.js';
 import { allEpisodes, ensureDir, epDir, epFile, formula, getEpisode, getKey, listEpisodes, log, ownerOf, patch, ReelError, series, seriesDir, seriesText, slots, spent } from './store.js';
@@ -174,21 +174,24 @@ async function makeImage(id: string, key: string, signal: AbortSignal) {
     : `Use the reference sheet ONLY for its rendering style and lighting; this is a completely different new person. A vertical 9:16 still in Pixar-style 3D feature animation: ${c.imagePrompt} Warm light, soft global illumination, shallow depth of field, feature-film polish. No text, no signs, no logos, no brand names, no watermark.`;
   const body = imageBody(prompt, sr.styleRefAsset, c.kind === 'sheet');
   let task = c.task;
+  // A job already sent is waited for where it went; a new one goes to the provider chosen in Connections.
+  const by: Gen = task ? c.taskBy ?? 'topview' : genPrefs().pictures, idem = `${id}-${key}-img${n}`;
   if (!task) {
-    say(id, 'cast', `Drawing ${c.name}`);
-    const sub = await tvSubmit(MODEL_IMAGE, body, `${id}-${key}-img${n}`, left(e));
+    say(id, 'cast', `Drawing ${c.name} (${GEN_NAME[by]})`);
+    const sub = by === 'kie' ? await kieImageSubmit(body, left(e), idem) : by === 'higgsfield' ? await hfImageSubmit(body, left(e), idem) : await tvSubmit(MODEL_IMAGE, body, idem, left(e));
     task = sub.task;
-    patch(id, (x) => { x.cast.find((q) => q.key === key)!.task = task; x.ledger.push({ at: now(), what: `${c.name} image ${n}`, provider: 'topview', model: MODEL_IMAGE, task, usd: 0, estimate: sub.estimate, state: 'submitted' }); });
-    log(id, 'cast', 'spend', `${c.name} image: TopView job started, about $${sub.estimate.toFixed(2)}`);
+    patch(id, (x) => { const m = x.cast.find((q) => q.key === key)!; m.task = task; m.taskBy = by; x.ledger.push({ at: now(), what: `${c.name} image ${n}`, provider: by, model: by === 'kie' ? 'nano-banana-2' : by === 'higgsfield' ? HF_IMAGE : MODEL_IMAGE, task, usd: 0, estimate: sub.estimate, state: 'submitted' }); });
+    log(id, 'cast', 'spend', `${c.name} image: ${GEN_NAME[by]} job started, about ${sub.estimate.toFixed(2)}`);
   }
+  const est = getEpisode(id)!.ledger.find((l) => l.task === task)?.estimate ?? 0;
   let res;
-  try { res = await tvWait(task, () => {}, signal); }
-  catch (err) { if (err instanceof ReelError && /failed at TopView/.test(err.message)) patch(id, (x) => { delete x.cast.find((q) => q.key === key)!.task; const l = x.ledger.find((q) => q.task === task); if (l) l.state = 'failed'; }); throw err; }
+  try { res = by === 'kie' ? await kieWait(task, est, () => {}, signal) : by === 'higgsfield' ? await hfWait(task, est, () => {}, signal) : await tvWait(task, () => {}, signal); }
+  catch (err) { if (err instanceof ReelError && /failed at (TopView|kie\.ai|Higgsfield)/.test(err.message)) patch(id, (x) => { delete x.cast.find((q) => q.key === key)!.task; const l = x.ledger.find((q) => q.task === task); if (l) l.state = 'failed'; }); throw err; }
   const png = epFile(e, `cast/${key}-${n}.png`), jpg = `cast/${key}-${n}.jpg`;
   await download(res.outputs[0], png);
   await ffmpeg(['-i', png, '-q:v', '2', epFile(e, jpg)], { signal });
   const asset = await tvUpload(epFile(e, jpg), 'image');
-  patch(id, (x) => { const m = x.cast.find((q) => q.key === key)!; m.image = jpg; m.imageAsset = asset; m.imageUsd = (m.imageUsd ?? 0) + res.usd; delete m.task; const l = x.ledger.find((q) => q.task === task); if (l) { l.usd = res.usd; l.state = 'completed'; } });
+  patch(id, (x) => { const m = x.cast.find((q) => q.key === key)!; m.image = jpg; m.imageAsset = asset; m.imageUsd = (m.imageUsd ?? 0) + res.usd; delete m.task; delete m.taskBy; const l = x.ledger.find((q) => q.task === task); if (l) { l.usd = res.usd; l.state = 'completed'; } });
   e = getEpisode(id)!;
 }
 async function makeVoice(id: string, key: string, signal: AbortSignal) {
@@ -229,10 +232,11 @@ async function runStoryboard(id: string): Promise<boolean> {
   const prompts = [1, 2].map((p) => buildPrompt(s, e.cast, p, refs[p - 1], sr));
   const checks = promptChecks(prompts, s, refs.map((r) => r.audio.reduce((a, x) => a + x.seconds, 0)), refs.map((r) => r.images.length));
   let quote: number | null = null, usual = 0;
-  if (getKey('topview')) {
-    say(id, 'storyboard', 'Asking TopView for the price (free)');
+  const by = e.render.provider;
+  if (by !== 'topview' || getKey('topview')) {
+    say(id, 'storyboard', `Asking ${GEN_NAME[by]} for the price (free)`);
     quote = 0;
-    for (const p of [0, 1]) { const q = await tvQuote(MODEL_VIDEO, videoBody(prompts[p], refs[p], sr.refVideoAsset)); quote += q.worst; usual += q.estimate; }
+    for (const p of [0, 1]) { const q = await partQuote(by, videoBody(prompts[p], refs[p], sr.refVideoAsset)); quote += q.worst; usual += q.estimate; }
   }
   patch(id, (x) => {
     x.storyboard = { prompts, chars: prompts.map((q) => q.length), checks, quoteUsd: quote, usualUsd: usual || undefined, quotedAt: now(), refs: refs.map((r, n) => ({ images: r.images.map((i) => i.name), audio: r.audio.map((a) => a.name), video: n === 0 ? `${e.cast.find((c) => c.key === leadKey(s))?.name ?? 'the lead'}, cut from Part 2` : `${formula().names.closer} (this part renders first)` })) };
@@ -303,16 +307,16 @@ async function renderOne(id: string, part: number, kind: 'part' | 'shot', o: { s
     patch(id, (x) => { x.render.parts[part - 1].versions.push(v!); });
     say(id, o.stage, kind === 'shot' ? `Part ${part}, shot ${o.shot}: sending` : `Part ${part}: sending`);
     let sub: { task: string; estimate: number };
-    try { sub = e.render.provider === 'kie' ? await kieSubmit(body, left(e), idem) : await tvSubmit(MODEL_VIDEO, body, idem, left(e)); }
+    try { sub = e.render.provider === 'kie' ? await kieSubmit(body, left(e), idem) : e.render.provider === 'higgsfield' ? await hfVideoSubmit(body, left(e), idem) : await tvSubmit(MODEL_VIDEO, body, idem, left(e)); }
     catch (err) { patch(id, (x) => { const q = x.render.parts[part - 1].versions.find((z) => z.v === n)!; q.state = 'failed'; q.error = (err as Error).message; }); throw err; }
-    v = patch(id, (x) => { const q = x.render.parts[part - 1].versions.find((z) => z.v === n)!; q.state = 'submitted'; q.task = sub.task; q.estimate = sub.estimate; x.ledger.push({ at: now(), what: kind === 'shot' ? `Part ${part} shot ${o.shot} retake` : `Part ${part} v${n}`, provider: x.render.provider, model: 'Seedance 2.5, 480p', task: sub.task, usd: 0, estimate: sub.estimate, state: 'submitted' }); }).render.parts[part - 1].versions.find((z) => z.v === n)!;
-    log(id, o.stage, 'spend', `${kind === 'shot' ? `Part ${part} shot ${o.shot}` : `Part ${part}`}: ${e.render.provider === 'kie' ? 'kie.ai' : 'TopView'} job started, about $${sub.estimate.toFixed(2)}`);
+    v = patch(id, (x) => { const q = x.render.parts[part - 1].versions.find((z) => z.v === n)!; q.state = 'submitted'; q.task = sub.task; q.estimate = sub.estimate; x.ledger.push({ at: now(), what: kind === 'shot' ? `Part ${part} shot ${o.shot} retake` : `Part ${part} v${n}`, provider: x.render.provider, model: x.render.provider === 'higgsfield' ? `Seedance 2.5 (${HF_VIDEO}), 480p` : 'Seedance 2.5, 480p', task: sub.task, usd: 0, estimate: sub.estimate, state: 'submitted' }); }).render.parts[part - 1].versions.find((z) => z.v === n)!;
+    log(id, o.stage, 'spend', `${kind === 'shot' ? `Part ${part} shot ${o.shot}` : `Part ${part}`}: ${GEN_NAME[e.render.provider]} job started, about $${sub.estimate.toFixed(2)}`);
   }
   const vn = v.v, task = v.task!;
   const status = (t: string) => say(id, o.stage, `${kind === 'shot' ? `Part ${part}, shot ${o.shot}` : `Part ${part}`}: ${t === 'created' ? 'waiting to start' : t}`);
   const setV = (fn: (q: RenderVersion) => void, usd?: number, state?: string) => patch(id, (x) => { const q = x.render.parts[part - 1].versions.find((z) => z.v === vn)!; fn(q); const l = x.ledger.find((z) => z.task === task); if (l) { if (usd !== undefined) l.usd = usd; if (state) l.state = state; } });
   let res;
-  try { res = v.provider === 'kie' ? await kieWait(task, v.estimate ?? 0, status, o.signal) : await tvWait(task, status, o.signal); }
+  try { res = v.provider === 'kie' ? await kieWait(task, v.estimate ?? 0, status, o.signal) : v.provider === 'higgsfield' ? await hfWait(task, v.estimate ?? 0, status, o.signal) : await tvWait(task, status, o.signal); }
   catch (err) {
     const m = (err as Error).message;
     if (/failed at/.test(m)) setV((q) => { q.state = 'failed'; q.error = m; }, 0, 'failed');
@@ -396,12 +400,18 @@ export function shotTime(id: string, part: number, n: number, end: number) {
   rebuildPrompts(id);
   log(id, 'script', 'change', `Part ${part} shot ${n}: its time changed`);
 }
+/** A part's price where it renders. kie.ai's is the series' own record; Higgsfield's comes from its free price in credits. */
+async function partQuote(by: Gen, body: any): Promise<{ estimate: number; worst: number }> {
+  if (by === 'kie') { const u = (KIE_CREDITS[body.resolution] ?? 28) * body.duration * KIE_USD; return { estimate: u, worst: u }; }
+  if (by === 'higgsfield') { const u = await hfVideoQuote(body.duration, body.resolution); return { estimate: u, worst: u }; }
+  return tvQuote(MODEL_VIDEO, body);
+}
 /** What the missing parts cost at most. */
 export async function quoteRender(id: string, parts: number[]): Promise<number> {
   const e = getEpisode(id)!;
   if (!e.storyboard) throw new ReelError('Build the storyboard first.');
   let n = 0;
-  for (const p of parts) n += (await tvQuote(MODEL_VIDEO, videoBody(e.storyboard.prompts[p - 1], partRefs(e, p), videoNow(e, p)))).worst;
+  for (const p of parts) n += (await partQuote(e.render.provider, videoBody(e.storyboard.prompts[p - 1], partRefs(e, p), videoNow(e, p)))).worst;
   return n;
 }
 /** The cut's options, cleaned. */
@@ -604,7 +614,7 @@ export async function quoteRetake(id: string, part: number, shot?: number, note 
   if (!e.storyboard) throw new ReelError('Build the storyboard first.');
   const refs = partRefs(e, part);
   const body = shot ? retakeBody(e, part, shot, note, refs, videoNow(e, part, shot)).body : videoBody(note ? `${e.storyboard.prompts[part - 1]}\n\nMake sure: ${note}` : e.storyboard.prompts[part - 1], refs, videoNow(e, part));
-  return { usd: (await tvQuote(MODEL_VIDEO, body)).worst, left: left(e) };
+  return { usd: (await partQuote(e.render.provider, body)).worst, left: left(e) };
 }
 export async function retake(id: string, o: { part: number; shot?: number; note: string; confirmUsd: number }) {
   const e = getEpisode(id)!;

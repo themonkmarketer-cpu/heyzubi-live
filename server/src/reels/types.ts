@@ -46,7 +46,7 @@ export interface CastMember {
   voice?: { voiceId: string; voiceName: string; stability: number; similarity: number; sample: string };
   parts: number[];
   /** Filled while making it. */
-  image?: string; imageAsset?: string; voiceFile?: string; voiceAsset?: string; voiceSeconds?: number; imageUsd?: number; approved?: boolean; task?: string;
+  image?: string; imageAsset?: string; voiceFile?: string; voiceAsset?: string; voiceSeconds?: number; imageUsd?: number; approved?: boolean; task?: string; /** Who that picture job went to. */ taskBy?: 'topview' | 'kie' | 'higgsfield';
 }
 
 export interface Script {
@@ -62,7 +62,7 @@ export interface Script {
 
 export interface Check { id: string; label: string; ok: boolean; level: 'must' | 'should'; detail?: string }
 
-export interface RenderVersion { v: number; kind: 'part' | 'shot' | 'import' | 'voice'; provider: 'topview' | 'kie' | 'import' | 'elevenlabs'; task?: string; key?: string; state: 'quoted' | 'submitted' | 'completed' | 'failed' | 'payment_required'; file?: string; usd?: number; estimate?: number; note?: string; at: number; shot?: number; error?: string }
+export interface RenderVersion { v: number; kind: 'part' | 'shot' | 'import' | 'voice'; provider: 'topview' | 'kie' | 'higgsfield' | 'import' | 'elevenlabs'; task?: string; key?: string; state: 'quoted' | 'submitted' | 'completed' | 'failed' | 'payment_required'; file?: string; usd?: number; estimate?: number; note?: string; at: number; shot?: number; error?: string }
 export interface LineCheck { speaker: string; text: string; heard: string; score: number; start: number; end: number; shot: number; pitch?: number; refPitch?: number; /** false: the line is heard but the speaker's mouth doesn't move. */ lips?: boolean }
 export interface PartReview { cuts: number[]; frames: number; fps: number; lines: LineCheck[]; sheet: string; words: [number, number, string][]; notes: string[]; hookAt: number; secondVoiceAt: number; shotStarts: number[]; asl: number }
 
@@ -85,7 +85,7 @@ export interface Episode {
   cast: CastMember[];
   screens: { id: string; kind: string; title: string; png: string; html: string }[];
   storyboard: { prompts: string[]; chars: number[]; checks: Check[]; refs: { images: string[]; audio: string[]; video: string }[]; quoteUsd: number | null; usualUsd?: number; quotedAt?: number; refData?: { images: { name: string; asset: string }[]; audio: { name: string; asset: string; seconds: number }[] }[] } | null;
-  render: { parts: { versions: RenderVersion[]; picked: number | null }[]; provider: 'topview' | 'kie'; /** The owner's clip cut from Part 2: the reference video of Part 1. */ lead?: { v: number; key: string; file: string; asset: string; doubt?: string } };
+  render: { parts: { versions: RenderVersion[]; picked: number | null }[]; provider: 'topview' | 'kie' | 'higgsfield'; /** The owner's clip cut from Part 2: the reference video of Part 1. */ lead?: { v: number; key: string; file: string; asset: string; doubt?: string } };
   review: (PartReview | null)[];
   edit: {
     options: { musicDb: number; trimStart: number; trimEnd: number; dropShots: { part: number; shot: number }[]; /** Dark shots lifted a little. */ brighten?: { part: number; shot: number }[]; /** Seconds taken off the start and end of a shot. */ trims?: { part: number; shot: number; in: number; out: number }[]; /** A screen on another shot's device ("part-shot": screen), or "" for none. */ screenOn?: Record<string, string>; screens: Record<string, { on: boolean; f0?: number; f1?: number; motion?: 'track' | 'static' }>; captionFixes: [string, string][] };

@@ -20,7 +20,7 @@ interface Item {
   cells: ReactNode[];
 }
 interface TabDef { label: string; items: Item[]; filters: [string, string, string][]; sorts: [string, string][]; heads: string[]; empty: string }
-interface Saved { tab: TabId; view: Partial<Record<TabId, View>>; sort: Partial<Record<TabId, string>>; down: Partial<Record<TabId, boolean>> }
+interface Saved { tab: TabId | 'video'; view: Partial<Record<TabId, View>>; sort: Partial<Record<TabId, string>>; down: Partial<Record<TabId, boolean>> }
 
 const ms = (at: string) => Date.parse(`${at}:00+05:30`);
 const fmt = (t: number, tz: string, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', { timeZone: tz, ...o }).format(t);
@@ -94,14 +94,15 @@ function build(home: Home, onOpen: (id: string) => void): Record<TabId, TabDef> 
 }
 const DOWN_FIRST: Record<TabId, string[]> = { scheduled: ['usd'], published: ['time', 'num', 'usd'], cast: ['count', 'latest'] };
 
-export function HomeTabs({ home, onOpen, reload }: { home: Home; onOpen: (id: string) => void; reload: () => void }) {
-  const [saved, setSaved] = useState<Saved>(() => { try { const s = JSON.parse(lsGet('socialHome') || '{}'); return { tab: ['scheduled', 'published', 'cast'].includes(s.tab) ? s.tab : 'scheduled', view: s.view ?? {}, sort: s.sort ?? {}, down: s.down ?? {} }; } catch { return { tab: 'scheduled', view: {}, sort: {}, down: {} }; } });
+/** `first`: the Video generation tab (the episodes being made), shown before the others and opened first. */
+export function HomeTabs({ home, onOpen, reload, first }: { home: Home; onOpen: (id: string) => void; reload: () => void; first?: { label: string; count: number; body: ReactNode } }) {
+  const [saved, setSaved] = useState<Saved>(() => { const start = first ? 'video' : 'scheduled'; try { const s = JSON.parse(lsGet('socialHome') || '{}'); return { tab: ['scheduled', 'published', 'cast', ...(first ? ['video'] : [])].includes(s.tab) ? s.tab : start, view: s.view ?? {}, sort: s.sort ?? {}, down: s.down ?? {} }; } catch { return { tab: start, view: {}, sort: {}, down: {} }; } });
   const keep = (p: Partial<Saved>) => { const n = { ...saved, ...p }; setSaved(n); lsSet('socialHome', JSON.stringify(n)); };
   const [q, setQ] = useState('');
   const [picked, setPicked] = useState<Record<TabId, Record<string, string>>>({ scheduled: {}, published: {}, cast: {} });
   const [err, setErr] = useState<string | null>(null);
   const tabs = useMemo(() => build(home, onOpen), [home, onOpen]);
-  const tab = saved.tab, def = tabs[tab], view: View = saved.view[tab] === 'list' ? 'list' : 'cards';
+  const video = saved.tab === 'video' && !!first, tab: TabId = saved.tab === 'video' ? 'scheduled' : saved.tab, def = tabs[tab], view: View = saved.view[tab] === 'list' ? 'list' : 'cards';
   const sort = def.sorts.some(([k]) => k === saved.sort[tab]) ? saved.sort[tab]! : def.sorts[0][0];
   const down = saved.down[tab] ?? DOWN_FIRST[tab].includes(sort);
   const on = picked[tab];
@@ -121,17 +122,21 @@ export function HomeTabs({ home, onOpen, reload }: { home: Home; onOpen: (id: st
   const toggle = useCallback((s: { at: string; blocked: boolean }) => { setErr(null); socialApi.block(s.at, s.blocked ? null : 'Blocked').then(reload).catch((e) => setErr((e as Error).message)); }, [reload]);
 
   return (
-    <section className="stab" aria-label="Posts and cast">
+    <section className="stab" aria-label="Episodes, posts and cast">
       <div className="stab__top">
         <div className="stab__tabs" role="tablist" aria-label="What to show">
-          {(Object.keys(tabs) as TabId[]).map((t) => <button key={t} type="button" role="tab" aria-selected={t === tab} className={t === tab ? 'is-on' : ''} onClick={() => { keep({ tab: t }); setQ(''); }}>{tabs[t].label} <b>{tabs[t].items.filter((i) => !i.slot).length}</b></button>)}
+          {first && <button type="button" role="tab" aria-selected={video} className={video ? 'is-on' : ''} onClick={() => { keep({ tab: 'video' }); setQ(''); }}>{first.label} <b>{first.count}</b></button>}
+          {(Object.keys(tabs) as TabId[]).map((t) => <button key={t} type="button" role="tab" aria-selected={!video && t === tab} className={!video && t === tab ? 'is-on' : ''} onClick={() => { keep({ tab: t }); setQ(''); }}>{tabs[t].label} <b>{tabs[t].items.filter((i) => !i.slot).length}</b></button>)}
         </div>
+        {!video && <>
         <label className="stab__search"><Search size={14} aria-hidden /><input className="text-input" type="search" value={q} placeholder={tab === 'cast' ? 'Search name, trade, look…' : 'Search title, trade, character, keyword…'} aria-label="Search" onChange={(e) => setQ(e.target.value)} /></label>
         <div className="stab__view" role="group" aria-label="View">
           <button type="button" aria-pressed={view === 'cards'} title="Cards" aria-label="Cards view" onClick={() => keep({ view: { ...saved.view, [tab]: 'cards' } })}><LayoutGrid size={15} aria-hidden /></button>
           <button type="button" aria-pressed={view === 'list'} title="List" aria-label="List view" onClick={() => keep({ view: { ...saved.view, [tab]: 'list' } })}><List size={15} aria-hidden /></button>
         </div>
+        </>}
       </div>
+      {video ? first!.body : <>
       <div className="stab__filters">
         {def.filters.map(([k, label, all]) => <label key={k}><span>{label}</span><select className="text-input" value={on[k] ?? ''} onChange={(e) => set(k, e.target.value)}><option value="">{all}</option>{options[k].map(([v, n]) => <option key={v} value={v}>{v} ({n})</option>)}</select></label>)}
         <label><span>Sort</span><span className="stab__sort"><select className="text-input" value={sort} onChange={(e) => keep({ sort: { ...saved.sort, [tab]: e.target.value }, down: { ...saved.down, [tab]: DOWN_FIRST[tab].includes(e.target.value) } })}>{def.sorts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select><button type="button" className="sicon" title={down ? 'Highest or latest first' : 'Lowest or earliest first'} aria-label={down ? 'Sorted highest or latest first. Reverse' : 'Sorted lowest or earliest first. Reverse'} onClick={() => keep({ down: { ...saved.down, [tab]: !down } })}><ArrowDownUp size={14} style={down ? { transform: 'scaleY(-1)' } : undefined} aria-hidden /></button></span></label>
@@ -142,6 +147,7 @@ export function HomeTabs({ home, onOpen, reload }: { home: Home; onOpen: (id: st
         : view === 'cards' ? <Showcase key={tab} tab={tab} label={def.label} items={shown} onSlot={toggle} /> : <Rows items={shown} heads={def.heads} wide={tab === 'cast'} onSlot={toggle} />}
       {tab === 'scheduled' && <p className="social__fine">Times are IST. Slots fill in order. Block a free one to keep it for something posted elsewhere.</p>}
       {tab === 'cast' && home.series && <p className="social__fine">{home.series.voices} more voices to cast from. The cast’s files at TopView last until {home.series.assetsExpire}.</p>}
+      </>}
     </section>
   );
 }

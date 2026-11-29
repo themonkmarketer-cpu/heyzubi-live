@@ -29,6 +29,12 @@ ARG NODE_V=v22.21.1
 RUN mkdir -p /opt/hq-node \
  && curl -fsSL "https://nodejs.org/dist/${NODE_V}/node-${NODE_V}-linux-x64.tar.gz" | tar -xz -C /opt/hq-node --strip-components=1
 
+# Higgsfield's command-line tool, for pictures and renders when the owner picks Higgsfield in Reels Factory › Connections.
+# Its sign-in is kept under /opt/hq/data (XDG_CONFIG_HOME is set when it runs), so a rebuild keeps it.
+ARG HIGGSFIELD_CLI=1.1.26
+RUN PATH=/opt/hq-node/bin:$PATH npm install -g --no-audit --no-fund "@higgsfield/cli@${HIGGSFIELD_CLI}" \
+ && PATH=/opt/hq-node/bin:$PATH higgsfield version
+
 COPY hq-app.tgz /tmp/hq-app.tgz
 RUN mkdir -p /srv/hq-app \
  && tar -xzf /tmp/hq-app.tgz -C /srv/hq-app \

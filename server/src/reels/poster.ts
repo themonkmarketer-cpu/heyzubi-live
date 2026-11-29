@@ -231,11 +231,14 @@ export function signedIn(): Record<Platform, boolean> {
   } catch { return none; } finally { for (const x of ['', '-wal', '-shm', '-journal']) fs.rmSync(`${tmp}${x}`, { force: true }); }
 }
 /** The posting browser in front on the team member's screen, at a sign-in page. */
-export async function openForSignIn(p: Platform): Promise<void> {
+export function openForSignIn(p: Platform): Promise<void> { return openUrlForSignIn(HOME[p]); }
+/** Any sign-in page (Higgsfield's too), in the same plain window on Zubi's screen. */
+export async function openUrlForSignIn(url: string): Promise<void> {
   if (busy) throw new ReelError('It is scheduling right now. Wait until it is done.');
   // Nothing is connected to it (Google refuses a sign-in otherwise): the owner's sign-in is theirs alone.
   await closeBrowser();
-  const c = await spawnChrome(['--new-window', HOME[p]], ['ignore', 'ignore', 'ignore']);
+  // "localhost" is IPv6 first in this container, and a sign-in that comes back to a tool on 127.0.0.1 (Higgsfield's) must find it.
+  const c = await spawnChrome(['--host-resolver-rules=MAP localhost 127.0.0.1', '--new-window', url], ['ignore', 'ignore', 'ignore']);
   plain = c;
   c.once('exit', () => { if (plain === c) plain = null; });
   await sleep(3000);
@@ -364,10 +367,16 @@ async function facebook(t: Tab, j: Job): Promise<Posted> {
   await t.wait('Facebook’s “Create reel”', 60, () => t.spot('[role=button],span,div', { text: 'Add video' }));
   // The Page only: Instagram has its own scheduling.
   const to = () => t.ev(() => (document.querySelector<HTMLElement>('[role=combobox]')?.innerText ?? '').replace(/[​\n]+/g, ' ').trim());
+  await t.wait('Facebook’s “Post to”', 30, () => t.spot('[role=combobox]', { scroll: false }));
   if (!same(await to(), acc.page)) {
-    await t.click('[role=combobox]'); await sleep(1200);
     const ig = accounts().instagram?.handle ?? '';
-    const row = await t.spot('[role=option],[role=menuitemcheckbox],label', { text: ig, starts: true }) ?? await t.spot('span,div', { text: ig, last: true });
+    // A click before the page is ready leaves the list shut: open it again until the Instagram row shows.
+    const option = () => t.spot('[role=option],[role=menuitemcheckbox],label', { text: ig, starts: true });
+    let row: Awaited<ReturnType<typeof option>> = null;
+    for (let i = 0; i < 4 && !row; i++) {
+      if (await t.ev(() => document.querySelector('[role=combobox]')?.getAttribute('aria-expanded')) !== 'true') await t.click('[role=combobox]');
+      row = await t.wait('Facebook’s “Post to” list', 6, option).catch(() => null);
+    }
     if (!row) throw new ReelError('Facebook’s “Post to” list wasn’t found.');
     await t.clickAt(row); await sleep(700);
     const head = await t.spot('span,div', { text: 'Create reel' }); if (head) await t.clickAt({ x: head.x + 500, y: head.y });

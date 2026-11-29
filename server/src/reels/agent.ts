@@ -360,10 +360,24 @@ async function settleAsk(id: string, x: { msg: number; i: number; ask: Proposal 
   await decide(id, x.msg, x.i, true);
   return `${x.ask.label.replace(/, up to .*/, '')}: started.`;
 }
+const SCHED_PL: Record<string, string> = { fb: 'facebook', facebook: 'facebook', ig: 'instagram', insta: 'instagram', instagram: 'instagram', yt: 'youtube', youtube: 'youtube', shorts: 'youtube', whatsapp: 'whatsapp', wa: 'whatsapp' };
+const SCHED_FILL = new Set('it again now on to for the and in page reel reels short status please too also only'.split(' '));
+const SCHED_NAME: Record<string, string> = { instagram: 'Instagram', facebook: 'the Facebook Page', youtube: 'YouTube Shorts', whatsapp: 'WhatsApp Status' };
 /** A reply that can only mean one thing is carried out at once, without asking the model. */
 async function quick(id: string, text: string): Promise<boolean> {
-  const t = text.trim().toLowerCase().replace(/[.!]+$/, '');
+  let t = text.trim().toLowerCase().replace(/[.!]+$/, '');
   const talk = thread(id), say = (m: string, data: Data = {}) => add(id, talk, 'agent', m, data);
+  // "schedule fb", "schedule on facebook and youtube": the same as "schedule" when it names everything still to do.
+  const named = /^((?:test |try |dry.run )?(?:the )?schedul(?:e|ing))\s+(.+)$/.exec(t);
+  if (named) {
+    const words = named[2].replace(/[^a-z ]/g, ' ').split(/\s+/).filter((w) => w && !SCHED_FILL.has(w));
+    const want = new Set(words.map((w) => SCHED_PL[w]));
+    if (words.length && !want.has(undefined as unknown as string)) {
+      const e = getEpisode(id), left = (e?.pack?.platforms ?? []).filter((k) => !['scheduled', 'live'].includes((e?.schedule.results as Record<string, { status?: string } | undefined>)[k]?.status ?? ''));
+      if (left.length && left.every((k) => want.has(k))) { t = named[1]; text = named[1]; }
+      else { say(left.length ? `Still to schedule: ${left.map((k) => SCHED_NAME[k] ?? k).join(', ')}. Reply **schedule** and I do all of them, or **I’ll do it** to do them yourself.` : 'There is nothing left to schedule.'); return true; }
+    }
+  }
   if (t === 'stop' && isRunning(id)) { stop(id); say('Stopping.'); return true; }
   const lim = /^(?:set |raise |change )?(?:the |my )?(?:limit|budget|cap)(?: to| of|:)?\s*\$?\s*(\d+(?:\.\d+)?)(?: dollars?)?$/.exec(t);
   if (lim) { try { say(setLimit(id, Number(lim[1]))); } catch (err) { say((err as Error).message, { error: true }); } return true; }
