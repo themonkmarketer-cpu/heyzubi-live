@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Archive, ArrowLeft, Check as CheckIcon, Clapperboard, Download, KeyRound, Loader2, Plus, X } from 'lucide-react';
+import { AlertTriangle, Archive, ArrowLeft, Check as CheckIcon, Clapperboard, Download, KeyRound, Loader2, Plus, Rocket, X } from 'lucide-react';
 import { currentShow, epFileUrl, GEN_NAME, setShow, socialApi, STAGE_INFO, STAGES, usd, type Accounts, type Brief, type Gen, type GenState, type Home, type Posting, type Show, type StageId, type StageStatus } from '../../lib/socialApi';
 import { lsGet, lsSet } from '../../lib/storage';
 import { useStore } from '../../store';
@@ -26,7 +26,7 @@ export function SocialView() {
   const [home, setHome] = useState<Home | null>(null);
   const [id, setId] = useState<string | null>(() => lsGet('socialEpisode') || null);
   const [error, setError] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<'new' | 'keys' | 'series' | null>(null);
+  const [dialog, setDialog] = useState<'new' | 'auto' | 'keys' | 'series' | null>(null);
   const [view, setView] = useState<{ src: string; name: string } | null>(null);
   // An episode gets the room: the app's sidebar folds while one is open, and comes back as it was.
   useEffect(() => {
@@ -58,9 +58,9 @@ export function SocialView() {
     }}>
       {id ? <FactoryPage key={id} id={id} onBack={() => open(null)} onKeys={() => setDialog('keys')} />
         : !home ? <div className="social__state">{error ?? 'Loading…'}</div>
-        : <HomePage home={home} onOpen={open} onNew={() => setDialog('new')} onKeys={() => setDialog('keys')} onSeries={pickSeries} onManage={() => setDialog('series')} reload={load} />}
+        : <HomePage home={home} onOpen={open} onNew={() => setDialog('new')} onAuto={() => setDialog('auto')} onKeys={() => setDialog('keys')} onSeries={pickSeries} onManage={() => setDialog('series')} reload={load} />}
       {view && <Viewer {...view} onClose={unview} />}
-      {dialog === 'new' && home && <NewEpisode home={home} onClose={() => setDialog(null)} onMade={(x) => { setDialog(null); open(x); }} />}
+      {(dialog === 'new' || dialog === 'auto') && home && <NewEpisode home={home} auto={dialog === 'auto'} onClose={() => setDialog(null)} onMade={(x) => { setDialog(null); open(x); }} />}
       {dialog === 'keys' && home && <Keys home={home} onClose={() => setDialog(null)} onSaved={load} />}
       {dialog === 'series' && <SeriesDialog current={home?.show?.id ?? currentShow()} onClose={() => { setDialog(null); load(); }} onPicked={(x) => { setDialog(null); pickSeries(x); }} />}
     </main>
@@ -92,7 +92,7 @@ function Viewer({ src, name, onClose }: { src: string; name: string; onClose: ()
 }
 
 // ---------- home ----------
-function HomePage({ home, onOpen, onNew, onKeys, onSeries, onManage, reload }: { home: Home; onOpen: (id: string) => void; onNew: () => void; onKeys: () => void; onSeries: (id: string) => void; onManage: () => void; reload: () => void }) {
+function HomePage({ home, onOpen, onNew, onAuto, onKeys, onSeries, onManage, reload }: { home: Home; onOpen: (id: string) => void; onNew: () => void; onAuto: () => void; onKeys: () => void; onSeries: (id: string) => void; onManage: () => void; reload: () => void }) {
   const live = home.episodes.filter((e) => !e.archived);
   const waiting = live.filter((e) => ['needs_you', 'failed'].includes(stateOf(e).s)), working = live.filter((e) => stateOf(e).s === 'running');
   const nextFree = home.slots.find((s) => !s.taken);
@@ -102,6 +102,7 @@ function HomePage({ home, onOpen, onNew, onKeys, onSeries, onManage, reload }: {
         <div><h1>Reels Factory</h1><SeriesSwitch home={home} onPick={onSeries} onManage={onManage} /></div>
         <div className="social__acts">
           <button type="button" className="btn btn--secondary btn--sm" onClick={onKeys}><KeyRound size={14} aria-hidden /> Connections{!home.keys.topview && <i className="social__dot" aria-label="TopView key missing" />}</button>
+          <button type="button" className="btn btn--secondary btn--sm" disabled={!home.ready} onClick={onAuto} title="Start a new episode that Zubi takes from story to schedule by itself"><Rocket size={14} aria-hidden /> Autopilot</button>
           <button type="button" className="btn btn--primary btn--sm" disabled={!home.ready} onClick={onNew}><Plus size={14} aria-hidden /> New episode</button>
         </div>
       </header>
@@ -140,10 +141,10 @@ function HomePage({ home, onOpen, onNew, onKeys, onSeries, onManage, reload }: {
   );
 }
 
-function NewEpisode({ home, onClose, onMade }: { home: Home; onClose: () => void; onMade: (id: string) => void }) {
+function NewEpisode({ home, auto: onAuto = false, onClose, onMade }: { home: Home; auto?: boolean; onClose: () => void; onMade: (id: string) => void }) {
   const [brief, setBrief] = useState('');
   const [hook, setHook] = useState('');
-  const [auto, setAuto] = useState<'off' | 'real' | 'dry'>('off');
+  const [auto, setAuto] = useState<'off' | 'real' | 'dry'>(onAuto ? 'real' : 'off');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const close = useCallback(() => onClose(), []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -151,7 +152,7 @@ function NewEpisode({ home, onClose, onMade }: { home: Home; onClose: () => void
   return (
     <Modal onClose={close} className="social-modal" label="New episode">
       <form onSubmit={(e) => { e.preventDefault(); if (!busy) void go(); }}>
-        <div className="modal__header"><div className="modal__title">Episode {home.next}</div><button type="button" className="modal__close" onClick={close} aria-label="Close"><Icon name="close" size={14} opacity={0.68} /></button></div>
+        <div className="modal__header"><div className="modal__title">Episode {home.next}{auto !== 'off' ? ' on autopilot' : ''}</div><button type="button" className="modal__close" onClick={close} aria-label="Close"><Icon name="close" size={14} opacity={0.68} /></button></div>
         <div className="social-modal__body">
           <label className="sfield"><span>Your idea (optional)</span><textarea className="text-input" rows={4} maxLength={1500} value={brief} placeholder="e.g. A florist the week before Valentine’s Day. Leave empty for four fresh ideas." onChange={(e) => setBrief(e.target.value)} /></label>
           <label className="sfield"><span>Hook style</span><select className="text-input" value={hook} onChange={(e) => setHook(e.target.value)}><option value="">Any that fits</option>{home.series?.hookTypes.map((h) => <option key={h}>{h}</option>)}</select></label>
@@ -160,7 +161,7 @@ function NewEpisode({ home, onClose, onMade }: { home: Home; onClose: () => void
           <p className="social__fine">Writing the four stories costs nothing. Nothing is generated or paid for until you approve it.</p>
           {err && <div className="card__error">{err}</div>}
         </div>
-        <div className="modal__footer"><button type="button" className="btn btn--secondary btn--sm" onClick={close}>Cancel</button><button type="submit" className="btn btn--primary btn--sm" disabled={busy}>{busy ? 'Starting…' : 'Get four stories'}</button></div>
+        <div className="modal__footer"><button type="button" className="btn btn--secondary btn--sm" onClick={close}>Cancel</button><button type="submit" className="btn btn--primary btn--sm" disabled={busy}>{busy ? 'Starting…' : auto !== 'off' ? 'Start autopilot' : 'Get four stories'}</button></div>
       </form>
     </Modal>
   );
