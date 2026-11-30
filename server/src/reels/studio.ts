@@ -94,7 +94,7 @@ async function asset(ep: Episode, info: PartInfo, take: { n: number; v: RenderVe
   const rel = take ? take.v.file! : info.file, src = epFile(ep, rel), s = ep.script!, opt = ep.edit.options, dir = projectDir(ep);
   const mine = info.shots.filter((x) => (take ? x.n === take.n : !x.take));
   const scr = mine.flatMap((x) => {
-    const planned = s.parts[info.part - 1].shots[x.i].screen, set = opt.screenOn?.[`${info.part}-${x.n}`], id = set ?? planned, extra = !!id && id !== planned, sc = id ? ep.screens.find((q) => q.id === id) : null;
+    const planned = s.parts[info.part - 1].shots[x.i].screen, set = opt.screenOn?.[`${info.part}-${x.n}`]?.split(':')[0], id = set ?? planned, extra = !!id && id !== planned, sc = id ? ep.screens.find((q) => q.id === id) : null;
     if (!id || !sc) return [];
     const so: { on: boolean; f0?: number; f1?: number; motion?: 'track' | 'static' } = extra ? { on: true } : opt.screens[id] ?? { on: true }, sid = extra ? `${id}@${info.part}-${x.n}` : id;
     if (!so.on) { stats[id] = { ok: false, off: true, frames: 0, shot: x.n, part: info.part, f0: 0, f1: 0 }; return []; }

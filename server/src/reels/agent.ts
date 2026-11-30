@@ -642,7 +642,12 @@ async function autoStep(id: string, stage: StageId, what: 'needs' | 'failed') {
     if (kind === 'story') { const p = await pickStory(e); o.pick = p.pick; autoSay(id, `picked story ${p.pick}, “${e.story.options[p.pick - 1]?.title}”. ${p.why}`, { step: true }); }
     if (kind === 'cover') { const p = await pickCover(e); o.pick = p.pick; autoSay(id, `picked cover ${p.pick}. ${p.why}`, { step: true }); }
     if (kind === 'script') o.ai = 'later';
-    if (kind === 'cut' && musts(e.edit.checks).length) autoSay(id, `the cut misses ${musts(e.edit.checks).map((c) => c.label).join('; ')}; approving it anyway, as you asked for no stops.`, { step: true });
+    // The final cut is always the owner's: the autopilot stops here, stays on, and carries on from the cover once it's approved.
+    if (kind === 'cut') {
+      const no = musts(e.edit.checks);
+      autoSay(id, `the final cut v${e.edit.version} is ready, and I stop here for your approval. Watch it on the Render tab${no.length ? `. Not met: ${no.map((c) => `${c.label}${c.detail ? ` (${c.detail})` : ''}`).join('; ')}` : ''}. Approve it and I carry on by myself from the cover to ${AUTO_NAME[ap.to as AutoTab]}; or tell me what to change.`, { step: true });
+      return;
+    }
     const said = await settleAsk(id, g, o);
     autoSay(id, said || `${g.ask.label}: done.`, { step: true });
   } catch (err) {
@@ -677,7 +682,7 @@ export async function startAutopilot(id: string, o: { from: string; to: string; 
   if (at < f) throw new ReelError(`${AUTO_NAME[AUTO_TABS[at]]} isn’t done yet, so the autopilot can’t start at ${AUTO_NAME[o.from as AutoTab]}. Start it at ${AUTO_NAME[AUTO_TABS[at]]}, or finish that first.`);
   if (at > t) throw new ReelError(`This episode is past ${AUTO_NAME[o.to as AutoTab]} already.`);
   patch(id, (x) => { x.autopilot = { on: true, from: o.from, to: o.to, dry: !!o.dry, startedAt: now(), tries: {} }; });
-  autoSay(id, `on, from ${AUTO_NAME[o.from as AutoTab]} to ${AUTO_NAME[o.to as AutoTab]}${o.to === 'schedule' ? (o.dry ? ', ending with a test schedule (nothing is published)' : ', scheduling for real at the end') : ''}. I answer every question in that range myself, keep within this episode’s limit, and stop only at the end or if something blocks me. Type “stop autopilot” or press Stop to take over.`);
+  autoSay(id, `on, from ${AUTO_NAME[o.from as AutoTab]} to ${AUTO_NAME[o.to as AutoTab]}${o.to === 'schedule' ? (o.dry ? ', ending with a test schedule (nothing is published)' : ', scheduling for real at the end') : ''}. I answer every question in that range myself and keep within this episode’s limit. I stop for you at the final cut, at the end, or if something blocks me. Type “stop autopilot” or press Stop to take over.`);
   if (run) return 'It takes over when the running step finishes.';
   if (g) { void autoStep(id, g.ask.kind === 'again' ? (g.ask.args.stage as StageId) : GATE_STAGE[g.ask.kind], g.ask.kind === 'again' ? 'failed' : 'needs'); return 'Answering the open question.'; }
   if (e.stages[first!].status === 'failed') { void autoStep(id, first!, 'failed'); return 'Trying the stopped step again.'; }

@@ -19,7 +19,7 @@ import { genPrefs, GENS, hfLogin, hfStatus, kieCheck, setGenPrefs, tvCheck, Prov
 import { chat, decide, editShot, send, startAutopilot, stopAutopilot, stopChat, tidyLooks } from './agent.js';
 import { partFile } from './edit.js';
 import { grab } from './media.js';
-import { askSchedule, markSchedule } from './flow.js';
+import { askSchedule, askUnschedule, markSchedule } from './flow.js';
 import { openStudio, putBack, studioReady, studioState } from './studio.js';
 import { addCover, approve, blocked, changeCut, importPart, isRunning, left, pickVersion, quoteRender, quoteRetake, recheck, retake, revoice, shotTime, start, stop } from './stages.js';
 import { allEpisodes, createShow, currentSeries, fillShow, DEFAULT_SERIES, importable, importDir, inSeries, seriesOf, setupOf, showExists, shows, updateShow } from './store.js';
@@ -278,6 +278,11 @@ socialApi.post('/episodes/:id/schedule', async (c) => {
   if (b.confirm !== true) throw new ReelError('Confirm what will be scheduled first.');
   askSchedule(e.id, '');
   return c.json({ episode: full(getEpisode(e.id)!) });
+});
+/** Takes this episode's scheduled posts off again (a corrected cut replaces them). dry: found and opened, nothing removed. */
+socialApi.post('/episodes/:id/unschedule', async (c) => {
+  const e = mine(c), b = await body(c);
+  return c.json({ said: askUnschedule(e.id, b.dry === true), episode: full(getEpisode(e.id)!) });
 });
 socialApi.post('/episodes/:id/schedule/mark', async (c) => {
   const e = mine(c), b = await body(c);

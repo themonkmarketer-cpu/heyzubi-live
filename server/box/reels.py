@@ -199,6 +199,16 @@ def cross(l1, l2):
     return p1 + np.linalg.solve(A, p2 - p1)[0] * u1
 
 
+def hull_quad(h):
+    """A convex outline cut down to its four most important corners (the least area lost at each step)."""
+    p = [np.asarray(x, np.float64) for x in h]
+    while len(p) > 4:
+        n = len(p)
+        a = [abs((p[i][0] - p[i - 1][0]) * (p[(i + 1) % n][1] - p[i - 1][1]) - (p[(i + 1) % n][0] - p[i - 1][0]) * (p[i][1] - p[i - 1][1])) for i in range(n)]
+        p.pop(int(np.argmin(a)))
+    return np.array(p) if len(p) == 4 else None
+
+
 def edge_fit(mask):
     """Quad from straight-edge fits to a display mask: (quad, residual) or (None, inf)."""
     from scipy.spatial import ConvexHull
@@ -214,28 +224,40 @@ def edge_fit(mask):
         k = max(2, int(np.linalg.norm(b - a)))
         seg.append(a + (b - a) * np.linspace(0, 1, k, endpoint=False)[:, None])
     bd = np.concatenate(seg)
-    q = order(min_rect(hull)[0])
-    res = [np.inf]
-    for tol in (0.08, 0.03, 0.02):
-        lines, res = [], []
-        for i in range(4):
-            a, b = q[i], q[(i + 1) % 4]
-            d = b - a
-            L = np.linalg.norm(d)
-            u = d / max(L, 1e-6)
-            t = (bd - a) @ u / max(L, 1e-6)
-            dist = np.abs((bd - a) @ np.array([-u[1], u[0]]))
-            sel = bd[(t > 0.15) & (t < 0.85) & (dist < max(4.0, tol * L))]
-            if len(sel) < 10:
-                return None, np.inf
-            ln = fit_line(sel)
-            lines.append(ln)
-            res.append(np.abs((sel - ln[1]) @ np.array([-ln[0][1], ln[0][0]])).mean())
-        c = [cross(lines[i - 1], lines[i]) for i in range(4)]
-        if any(x is None for x in c):
-            return None, np.inf
-        q = order(np.array(c))
-    return q, float(np.mean(res))
+
+    def fit(q):
+        """Refine four sides from a starting quad; the best fit reached is kept when a tighter step runs out of edge."""
+        best = (None, np.inf)
+        for tol in (0.08, 0.03, 0.02):
+            lines, res = [], []
+            for i in range(4):
+                a, b = q[i], q[(i + 1) % 4]
+                d = b - a
+                L = np.linalg.norm(d)
+                u = d / max(L, 1e-6)
+                t = (bd - a) @ u / max(L, 1e-6)
+                dist = np.abs((bd - a) @ np.array([-u[1], u[0]]))
+                sel = bd[(t > 0.15) & (t < 0.85) & (dist < max(4.0, tol * L))]
+                if len(sel) < 10:
+                    return best
+                ln = fit_line(sel)
+                lines.append(ln)
+                res.append(np.abs((sel - ln[1]) @ np.array([-ln[0][1], ln[0][0]])).mean())
+            c = [cross(lines[i - 1], lines[i]) for i in range(4)]
+            if any(x is None for x in c):
+                return best
+            q = order(np.array(c))
+            best = (q, float(np.mean(res)))
+        return best
+
+    # two starts: the smallest rectangle around the patch, and its outline cut down to four corners (a display seen in
+    # perspective is a trapezoid); the closer fit wins
+    starts = [order(min_rect(hull)[0])]
+    q4 = hull_quad(hull)
+    if q4 is not None and poly_area(q4) > 0.8 * poly_area(hull):
+        starts.append(order(q4))
+    fits = [f for f in (fit(s) for s in starts) if f[0] is not None]
+    return min(fits, key=lambda f: f[1]) if fits else (None, np.inf)
 
 
 def display(f, box, v, s, prev=None, aspect=None):
@@ -251,7 +273,7 @@ def display(f, box, v, s, prev=None, aspect=None):
     if not n:
         return np.zeros_like(m)
     sizes = np.bincount(lab.ravel())
-    best, score = 0, -1.0
+    best, score, raws = 0, -1.0, {}
     for i in np.argsort(sizes[1:])[::-1][:14] + 1:
         area = sizes[i]
         if area < 0.0022 * W * H or area > 0.75 * W * H:
@@ -266,16 +288,28 @@ def display(f, box, v, s, prev=None, aspect=None):
         if aspect:  # a screen has its design's shape; a plate or a tablecloth doesn't
             e1, e2 = np.linalg.norm(rq[1] - rq[0]), np.linalg.norm(rq[2] - rq[1])
             sc *= np.exp(-0.75 * abs(np.log(max(e1, e2) / max(min(e1, e2), 1) / aspect)))
+        edges = int(ys.min() <= y0 + 1) + int(ys.max() >= y1 - 2)
+        raws[i] = sc * 0.6 ** edges
         near = False
         if prev is not None:
             far = np.linalg.norm(np.array([xs.mean(), ys.mean()]) - prev.mean(0))
-            sc -= 0.8 * min(1.0, far / 500)
+            # a clear display (a solid screen-shaped patch) isn't held back by what was followed before; a weak one is
+            if sc < 0.75:
+                sc -= 0.8 * min(1.0, far / 500)
             # the same patch a moment later, turned or foreshortened, is still the display
             near = far < 0.45 * np.sqrt(poly_area(prev)) + 25 and 0.45 < area / max(poly_area(prev), 1) < 2.0 and solid > 0.8
             if near:
                 sc = max(sc, 0.0) + 0.45
+        # a white patch that runs off the top or the bottom (a door frame, a window, the sky) is seldom a device's display;
+        # a laptop's screen may run from side to side
+        sc *= 0.6 ** edges
         if sc > score:
             best, score = i, sc
+    # a clear display beats a weak patch that was only being followed (a phone whose screen flickers back on)
+    if raws:
+        strong = max(raws, key=raws.get)
+        if raws[strong] >= 0.8 and best in raws and raws[strong] - raws[best] >= 0.2:
+            best, score = strong, raws[strong]
     return (lab == best) if best and score > (0.5 if aspect else 0.62) else np.zeros_like(m)
 
 
@@ -367,7 +401,7 @@ def screen(a):
     say("finding the screen")
     sw, sh = Image.open(a["screen"]).size
     aspect = max(sw, sh) / min(sw, sh)
-    masks, fits, prev = [], [], None
+    masks, fits, prev, miss = [], [], None, 0
     for f in fr:
         m = display(f, box, v, s, prev, aspect)
         q, r = edge_fit(m)
@@ -376,7 +410,10 @@ def screen(a):
             q = min((np.roll(q, k, axis=0) for k in range(4)), key=lambda z: np.linalg.norm((z - z.mean(0)) - (prev - prev.mean(0))))
         masks.append(m)
         fits.append((q, r))
-        prev = q if q is not None else prev
+        # a patch followed from frames before the device came into view (the shot before, landed late) must not keep the
+        # display out: two frames without a fit and the whole picture is searched again
+        miss = 0 if q is not None else miss + 1
+        prev = q if q is not None else (None if miss >= 2 else prev)
     qs = np.array([q if q is not None else np.zeros((4, 2)) for q, _ in fits])
     res = np.array([r for _, r in fits])
     ok = np.isfinite(res)
@@ -388,7 +425,15 @@ def screen(a):
     ok &= res <= max(2.5 * med, 1.5)
     # one odd patch among good ones (a tablecloth, a plate) is not the display
     ctr, ar = qs.mean(1), np.array([poly_area(q) for q in qs])
-    okc, oka = np.median(ctr[ok], 0), np.median(ar[ok])
+    # fits that fall in separate places (a device whose screen flickers off, and a patch of sky meanwhile): the place with
+    # the most display area over the frames is the device's
+    idx = np.nonzero(ok)[0]
+    groups = []
+    for i in idx:
+        g = next((g for g in groups if np.linalg.norm(ctr[i] - ctr[g[0]]) < 420), None)
+        (g.append(i) if g is not None else groups.append([i]))
+    best = max(groups, key=lambda g: ar[g].sum())
+    okc, oka = np.median(ctr[best], 0), np.median(ar[best])
     ok &= (np.linalg.norm(ctr - okc, axis=1) < 420) & (ar > 0.35 * oka) & (ar < 2.6 * oka)
     if ok.sum() < 3:
         return done({"ok": False, "why": "the display moves too much to follow"})
@@ -455,6 +500,88 @@ def screen(a):
         preview(a["preview"], prevs)
     jit = float(np.abs(np.diff(sm, 2, axis=0)).mean()) if len(sm) > 2 else 0.0
     done({"ok": True, "frames": len(fr), "good": int(ok.sum()), "residual": float(np.median(res[np.isfinite(res)])), "jitter": jit, "first": lead, "last": tail})
+
+
+def blanks(a):
+    """QC on a finished cut: blank (near-white, solid, four-sided) device displays that stay up for half a second or more.
+    Samples `fps` frames a second at half size; returns segments {t0, t1, box} and a marked preview of each."""
+    from PIL import Image, ImageDraw
+    from scipy import ndimage as nd
+    from scipy.spatial import ConvexHull
+    fps, w, h = a.get("fps", 4), W // 2, H // 2
+    v, s = a.get("v", 205), a.get("s", 55)
+    fr = frames(a["video"], size=(w, h), fps=fps)
+    say("looking for blank screens in %d frames" % len(fr))
+    hits = []  # per sample: list of (cx, cy, box)
+    for f in fr:
+        m = nd.binary_opening(lit(f, v, s), np.ones((3, 3)))
+        lab, n = nd.label(m)
+        found = []
+        if n:
+            sizes = np.bincount(lab.ravel())
+            for i in np.argsort(sizes[1:])[::-1][:10] + 1:
+                area = sizes[i]
+                if area < 0.004 * w * h or area > 0.6 * w * h:
+                    continue
+                ys, xs = np.nonzero(lab == i)
+                # sky, a wall or a window runs off the top or the bottom; a display runs at most from side to side (a laptop)
+                if ys.min() <= 1 or ys.max() >= h - 2:
+                    continue
+                p = np.stack([xs, ys], 1)[:: max(1, len(xs) // 5000)].astype(np.float64)
+                hull = p[ConvexHull(p).vertices]
+                ha = poly_area(hull)
+                rq, rect = min_rect(hull)
+                e1, e2 = np.linalg.norm(rq[1] - rq[0]), np.linalg.norm(rq[2] - rq[1])
+                asp = max(e1, e2) / max(min(e1, e2), 1)
+                solid, fill = area / max(ha, 1), ha / max(rect, 1)
+                if solid > a.get("solid", 0.9) and fill > 0.7 and 1.25 <= asp <= 2.9:
+                    # inside: a blank display is flat (a laid screen has text and pictures, a page has lines)
+                    reg = nd.binary_fill_holes(lab == i)
+                    inner = nd.binary_erosion(reg, np.ones((5, 5)))
+                    lum = f.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+                    flat = float(np.std(lum[inner])) if inner.any() else 99.0
+                    mx_, mn_ = f.max(2).astype(np.int32), f.min(2).astype(np.int32)
+                    tint = float(np.median(((mx_ - mn_) * 255 // np.maximum(mx_, 1))[inner])) if inner.any() else 99.0
+                    # around: a device's display sits in a bezel or a case that isn't white
+                    k = max(3, int(0.05 * np.sqrt(area)))
+                    ring = nd.binary_dilation(reg, np.ones((2 * k + 1, 2 * k + 1))) & ~nd.binary_dilation(reg, np.ones((3, 3)))
+                    rl = lit(f, v - 30, s + 25)[ring]
+                    framed = 1.0 - float(rl.mean()) if rl.size else 0.0
+                    if flat <= a.get("max_flat", 3.0) and framed >= a.get("min_framed", 0.85) and tint <= a.get("max_tint", 8.0):
+                        found.append((xs.mean(), ys.mean(), [int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())], flat, framed, tint))
+        hits.append(found)
+    # a blank display is one that stays: the same place in consecutive samples
+    segs, open_ = [], []
+    for k, found in enumerate(hits):
+        nxt = []
+        for cx, cy, box, flat, framed, tint in found:
+            g = next((g for g in open_ if g["last"] == k - 1 and np.hypot(cx - g["cx"], cy - g["cy"]) < 90), None)
+            if g:
+                g.update(last=k, cx=cx, cy=cy, n=g["n"] + 1)
+                g["boxes"].append((k, box))
+                g["flat"].append(flat)
+                g["framed"].append(framed)
+                g["tint"].append(tint)
+            else:
+                g = {"first": k, "last": k, "cx": cx, "cy": cy, "n": 1, "boxes": [(k, box)], "flat": [flat], "framed": [framed], "tint": [tint]}
+                segs.append(g)
+            nxt.append(g)
+        open_ = nxt
+    out, need = [], max(2, int(round(a.get("min_seconds", 0.5) * fps)))
+    os.makedirs(a["out"], exist_ok=True)
+    for old in glob.glob(os.path.join(a["out"], "blank-*.jpg")):
+        os.remove(old)
+    for g in segs:
+        if g["n"] < need:
+            continue
+        k, box = g["boxes"][len(g["boxes"]) // 2]
+        im = Image.fromarray(fr[k]).convert("RGB")
+        d = ImageDraw.Draw(im)
+        d.rectangle([box[0] - 6, box[1] - 6, box[2] + 6, box[3] + 6], outline=(255, 40, 40), width=5)
+        name = "blank-%05.1f.jpg" % (g["first"] / fps)
+        im.save(os.path.join(a["out"], name), quality=85)
+        out.append({"t0": round(g["first"] / fps, 2), "t1": round((g["last"] + 1) / fps, 2), "box": [x * 2 for x in box], "preview": name, "flat": round(float(np.median(g["flat"])), 1), "framed": round(float(np.median(g["framed"])), 2), "tint": round(float(np.median(g["tint"])), 1)})
+    done({"ok": not out, "segments": out, "samples": len(fr)})
 
 
 def laptop(a):
@@ -671,4 +798,4 @@ def voiceline(a):
 
 
 if __name__ == "__main__":
-    {"words": words, "cuts": cuts, "sheet": sheet, "pitch": pitch, "screen": screen, "laptop": laptop, "stills": stills, "voiceline": voiceline}[sys.argv[1]](json.loads(sys.argv[2]))
+    {"words": words, "cuts": cuts, "sheet": sheet, "pitch": pitch, "screen": screen, "blanks": blanks, "laptop": laptop, "stills": stills, "voiceline": voiceline}[sys.argv[1]](json.loads(sys.argv[2]))

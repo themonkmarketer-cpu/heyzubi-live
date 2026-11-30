@@ -207,9 +207,11 @@ export async function buildEdit(ep: Episode, o: RunOpts & { say: (t: string) => 
   const stats: Record<string, any> = {}, previews: string[] = [], wake: Record<string, number> = {};
   const ov: { name: string; at: number }[] = [];
   for (const part of [1, 2]) for (const [i, x] of s.parts[part - 1].shots.entries()) {
-    const set = opt.screenOn?.[`${part}-${x.n}`], id = set ?? x.screen, extra = !!id && id !== x.screen;
+    // "s4" puts a screen on this shot's device; "s4:664-720" only on those frames of the part (a shot the render ran into the next)
+    const raw = opt.screenOn?.[`${part}-${x.n}`], set = raw === undefined ? undefined : raw.split(':')[0], win = /:(\d+)-(\d+)$/.exec(raw ?? '');
+    const id = set ?? x.screen, extra = !!id && id !== x.screen;
     if (!id || !ep.screens.some((q) => q.id === id)) continue;
-    const so: { on: boolean; f0?: number; f1?: number; motion?: 'track' | 'static' } = extra ? { on: true } : opt.screens[id] ?? { on: true }, sid = extra ? `${id}@${part}-${x.n}` : id;
+    const so: { on: boolean; f0?: number; f1?: number; motion?: 'track' | 'static' } = extra ? { on: true, ...(win ? { f0: Number(win[1]), f1: Number(win[2]) } : {}) } : opt.screens[id] ?? { on: true }, sid = extra ? `${id}@${part}-${x.n}` : id;
     if (!so.on) { stats[sid] = { off: true }; continue; }
     const pl = P[part - 1], rv = ep.review[part - 1]!;
     const k = pl.kept.get(x.n);
@@ -217,14 +219,17 @@ export async function buildEdit(ep: Episode, o: RunOpts & { say: (t: string) => 
     // a retaken shot is its own clip: the screen is tracked on that, not on the part it replaced
     const re = ep.render.parts[part - 1].versions.filter((q) => q.kind === 'shot' && q.shot === x.n && q.state === 'completed' && q.file && !(q.note ?? '').startsWith('[off]')).pop();
     const inF = Math.round((k.a - Math.max(part === 1 ? Math.max(0, opt.trimStart) : 0, pl.st[i])) * rv.fps), lenF = Math.round((k.b - k.a) * rv.fps);
-    const f0 = re ? so.f0 ?? inF : Math.max(so.f0 ?? 0, Math.round(k.a * rv.fps)), f1 = re ? so.f1 ?? inF + lenF - 1 : Math.min(so.f1 ?? Infinity, Math.round(k.b * rv.fps) - 1);
+    // A window set by hand is the part's own frames, and may run past this shot's edges (the render's cut landed early or late).
+    const f0 = re ? so.f0 ?? inF : so.f0 ?? Math.round(k.a * rv.fps), f1 = re ? so.f1 ?? inF + lenF - 1 : Math.min(so.f1 ?? Infinity, rv.frames - 1, so.f1 === undefined ? Math.round(k.b * rv.fps) - 1 : Infinity);
     if (f1 - f0 < 2) { stats[sid] = { off: true, why: 'its shot is too short now', part, shot: x.n }; continue; }
     o.say(`Screen ${id.slice(1)}: laying it on the device`);
     const tag = `${id}-${part}-${x.n}`;
     const video = partFile(ep, part)!;
-    const args = { video: epFile(ep, re ? re.file! : video.file!), f0, f1, screen: epFile(ep, ep.screens.find((q) => q.id === id)!.png), out: path.join(dir, 'overlays'), name: tag, preview: epFile(ep, `edit/previews/${tag}.jpg`), motion: so.motion ?? (id === 's3' && !extra ? 'static' : 'track') };
-    // The same screen on the same frames is laid once: an edit elsewhere doesn't wait for it again.
-    const kf = path.join(dir, 'overlays', tag, 'made.json'), key = JSON.stringify(['2', args.video, fs.statSync(args.video).mtimeMs, f0, f1, fs.statSync(args.screen).mtimeMs, args.motion]);
+    // A screen put on another shot by hand goes on the frames where its device shows, even if that's only part of the shot.
+    const args = { video: epFile(ep, re ? re.file! : video.file!), f0, f1, screen: epFile(ep, ep.screens.find((q) => q.id === id)!.png), out: path.join(dir, 'overlays'), name: tag, preview: epFile(ep, `edit/previews/${tag}.jpg`), motion: so.motion ?? (id === 's3' && !extra ? 'static' : 'track'), ...(extra ? { min_share: 0.1 } : {}) };
+    // The same screen on the same frames is laid once: an edit elsewhere doesn't wait for it again. (3: the finder that lets
+    // go of a patch from the shot before, fits displays seen in perspective and passes over white patches off the frame.)
+    const kf = path.join(dir, 'overlays', tag, 'made.json'), key = JSON.stringify(['5', args.video, fs.statSync(args.video).mtimeMs, f0, f1, fs.statSync(args.screen).mtimeMs, args.motion]);
     let r: any = null;
     // A "no blank display" from before the search beside the shot existed (no `wide` mark) is tried again.
     try { const was = JSON.parse(fs.readFileSync(kf, 'utf8')); if (was.key === key && (was.r.ok ? fs.existsSync(path.join(dir, 'overlays', tag, `${tag}_000.png`)) : was.r.wide || !/no blank display/.test(String(was.r.why)))) r = was.r; } catch { /* not made yet */ }
@@ -343,11 +348,24 @@ export async function buildEdit(ep: Episode, o: RunOpts & { say: (t: string) => 
     '-map', '[vclean]', '-an', '-t', END.toFixed(3), '-c:v', 'libx264', '-crf', '18', '-preset', 'medium', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', 'clean.mp4'], { ...o, cwd: dir, minutes: 40 });
   o.say('Checking the cut');
   const L = await loudness(epFile(ep, rel)), pr = await probe(epFile(ep, rel));
+  // QC: no device shows a blank (white) display anywhere in the cut. Looked for on the clean picture (no captions or clock
+  // over it); every one found is shown on the Render tab, and the cut can't go out unchecked with one.
+  o.say('Looking for blank screens');
+  const mmss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+  let blank: { id: string; label: string; ok: boolean; level: 'must'; detail: string };
+  try {
+    const q = await py<{ ok: boolean; segments: { t0: number; t1: number; preview: string }[] }>('blanks', { video: path.join(dir, 'clean.mp4'), out: path.join(dir, 'qc') }, { ...o, minutes: 10 });
+    for (const x of q.segments) previews.push(`edit/qc/${x.preview}`);
+    blank = { id: 'blank', label: 'No blank screens', ok: q.ok, level: 'must', detail: q.ok ? 'every device shows its screen' : `a blank screen at ${q.segments.map((x) => `${mmss(x.t0)}–${mmss(x.t1)}`).join(', ')}` };
+  } catch (err) {
+    blank = { id: 'blank', label: 'No blank screens', ok: false, level: 'must', detail: `the check couldn’t run: ${(err as Error).message.slice(0, 120)}` };
+  }
   const checks: Check[] = [
     { id: 'len', label: 'Length 52 to 60 seconds', ok: pr.seconds >= 51.5 && pr.seconds <= 60.6, level: 'should', detail: `${pr.seconds.toFixed(1)} s` },
     { id: 'lufs', label: 'Loudness -14 LUFS (±0.5)', ok: Math.abs(L.lufs + 14) <= 0.5, level: 'must', detail: `${L.lufs} LUFS` },
     { id: 'peak', label: 'True peak at or below -1.0 dB', ok: L.peak <= -1.0, level: 'must', detail: `${L.peak} dBFS` },
     { id: 'size', label: '1080 × 1920', ok: pr.width === 1080 && pr.height === 1920, level: 'must', detail: `${pr.width}×${pr.height}` },
+    blank,
     ...Object.entries(stats).map(([id, x]) => ({ id: `scr-${id}`, label: `${ep.screens.find((q) => q.id === id.split('@')[0])?.title ?? id}${id.includes('@') ? `, also on Part ${x.part} shot ${x.shot}` : ''}`, ok: !!x.ok && (x.good === undefined || x.good >= ((x.last ?? x.frames - 1) - (x.first ?? 0) + 1) * 0.7), level: 'should' as const, detail: x.off ? x.why ?? 'switched off' : x.ok ? `${x.good} of ${x.last !== undefined ? x.last - x.first + 1 : x.frames} frames fitted${x.first > 2 ? `; it lights up ${(x.first / 24).toFixed(1)} s into the shot` : ''}` : x.why })),
     { id: 'capn', label: 'Captions', ok: ev.length > 60, level: 'should', detail: `${ev.length} words` },
   ];

@@ -418,7 +418,7 @@ function Autopilot({ ep, onChange, onError }: { ep: Episode; onChange: () => voi
       <button type="button" className="btn btn--secondary btn--sm" aria-expanded={open} onClick={() => { setFrom(firstOpen); setOpen(!open); }}><Rocket size={14} aria-hidden /> Autopilot</button>
       {open && <div className="fx__pop fx__autopop" role="dialog" aria-label="Autopilot">
         <b>Autopilot</b>
-        <p>Zubi answers every step in this range itself, with no stops: picks the story and the cover by looking at them, approves the script, cast, cut and captions, renders within this episode’s limit, and schedules. It stops only at the end, or if something blocks it.</p>
+        <p>Zubi answers every step in this range itself: picks the story and the cover by looking at them, approves the script, cast and captions, renders within this episode’s limit, and schedules. It stops for your approval at the final cut, then carries on by itself; otherwise only at the end, or if something blocks it.</p>
         <div className="fx__autorow"><label><span>From</span><select className="text-input" value={from} onChange={(e) => setFrom(e.target.value as TabId)}>{TABS.map((t) => <option key={t.id} value={t.id} disabled={stateOf(ep, t) === 'done' && t.id !== firstOpen}>{t.name}</option>)}</select></label>
           <label><span>To</span><select className="text-input" value={to} onChange={(e) => setTo(e.target.value as TabId)}>{TABS.map((t, i) => <option key={t.id} value={t.id} disabled={i < fi}>{t.name}</option>)}</select></label></div>
         {to === 'schedule' && <label className="fx__autodry"><input type="checkbox" checked={dry} onChange={(e) => setDry(e.target.checked)} /> End with a test schedule (fill everything in, press nothing)</label>}

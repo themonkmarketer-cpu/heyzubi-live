@@ -511,6 +511,10 @@ async function youtube(t: Tab, j: Job): Promise<Posted> {
     j.say('YouTube: finishing the draft from an earlier try');
     await t.ev((title: string) => { const r = [...document.querySelectorAll<HTMLElement>('ytcp-video-row')].find((x) => x.innerText.includes(title)); r?.setAttribute('data-hq-draft', '1'); }, title);
     await t.click('[data-hq-draft] *', { text: 'Edit draft', seconds: 30 });
+    // Studio's newer layout opens a draft as a full "Video details" page; its "Review and publish" opens the same uploads
+    // window (Details, Video elements, Checks, Visibility) the rest of this step works in.
+    const where = await t.wait('Studio’s draft', 60, async () => (await t.spot(`${D} #title-textarea #textbox`, { scroll: false })) ? 'dialog' : (await t.spot('ytcp-button#review-and-publish', { scroll: false })) ? 'page' : null);
+    if (where === 'page') { await sleep(3000); await t.click('ytcp-button#review-and-publish', { scroll: false }); }
   } else {
     j.say('YouTube: uploading');
     await t.go(`https://studio.youtube.com/channel/${acc.channelId}/videos/upload?d=ud`);
@@ -746,6 +750,128 @@ export async function postAll(ep: Episode, list: Platform[], o: { signal: AbortS
         // Never a picture of WhatsApp outside its composer: the chats would be in it.
         const shot = p === 'whatsapp' ? undefined : await tab?.shot(epFile(ep, rel)).then(() => rel, () => undefined);
         if (!(e instanceof ReelError)) console.warn('[reels] posting', p, (e as Error).message);
+        o.done(p, { error: o.signal.aborted ? 'Stopped.' : e instanceof ReelError ? e.message : `The page didn’t work as expected (${String((e as Error).message).slice(0, 120)}).`, shot });
+      } finally { await tab?.close(); }
+      if (o.signal.aborted) break;
+    }
+  } finally { busy = false; await closeBrowser(); }
+}
+
+// ---------- taking a scheduled post off again (a corrected cut replaces it) ----------
+/** removed: it was there once and is gone now; absent: it wasn't there; ready (dry): found once, Delete not pressed. */
+export interface Unscheduled { status: 'removed' | 'absent' | 'ready'; note: string; shot?: string }
+const visibleTexts = (t: Tab, within = 'body') => t.ev((w: string) => [...document.querySelectorAll<HTMLElement>(`${w} [role=button], ${w} button, ${w} [role=menuitem], ${w} tp-yt-paper-item`)].filter((e) => e.getBoundingClientRect().width > 0).map((e) => (e.innerText || e.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()).filter((x) => x && x.length < 60).filter((x, i, a) => a.indexOf(x) === i).slice(0, 40), within);
+
+async function igUnschedule(t: Tab, j: Job): Promise<Unscheduled> {
+  const first = read(j, 'caption-us-ig.txt').replace(/\s+/g, ' ').slice(0, 26), H = Number(j.at.hh), clock = `${H % 12 || 12}:${j.at.mm} ${H < 12 ? 'AM' : 'PM'}`;
+  const mine = async () => (await igDay(t, j)).filter((x) => x.text.replace(/\s+/g, ' ').includes(first) && x.time === clock);
+  j.say('Instagram: finding the scheduled reel');
+  const was = await mine();
+  if (!was.length) return { status: 'absent', note: `Not on the calendar at ${clock}; nothing to remove.` };
+  if (was.length > 1) throw new ReelError(`The calendar shows it ${was.length} times at ${clock}. Nothing was removed; look at it on Instagram.`);
+  const tile = await t.ev((first: string, clock: string) => { const e = [...document.querySelectorAll<HTMLElement>('[role=button], a')].find((e) => { const x = (e.innerText ?? '').replace(/\s+/g, ' '), r = e.getBoundingClientRect(); return x.includes(first) && x.includes(clock) && r.width > 30 && r.width < 400; }); if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }, first, clock);
+  if (!tile) throw new ReelError('Its tile on the calendar couldn’t be opened. Nothing was removed.');
+  await t.clickAt(tile); await sleep(3500);
+  const del = await t.wait('Instagram’s “Delete scheduled content”', 20, () => t.spot('[role=dialog] [role=button], [role=dialog] button, [role=dialog] div', { text: 'Delete scheduled content' }));
+  if (j.dry) return { status: 'ready', note: `Found once at ${clock}, opened, and “Delete scheduled content” is there. Nothing was removed.` };
+  if (j.signal.aborted) throw new ReelError('Stopped. Nothing was removed.');
+  await t.clickAt(del); await sleep(2000);
+  // Instagram asks once more
+  const sure = await t.wait('Instagram’s confirmation', 15, () => t.spot('[role=dialog] [role=button], [role=dialog] button', { text: 'Delete', last: true }));
+  await t.clickAt(sure); await sleep(5000);
+  const left = await mine();
+  if (left.length) throw new ReelError(`Instagram still shows it at ${clock} after Delete. Look at it on Instagram.`);
+  return { status: 'removed', note: `Taken off the calendar (${clock}); the calendar no longer shows it.` };
+}
+
+async function fbUnschedule(t: Tab, j: Job): Promise<Unscheduled> {
+  const acc = accounts().facebook, first = read(j, 'caption-us-fb.txt').replace(/\s+/g, ' ').slice(0, 40);
+  if (!acc) throw new ReelError('Which Facebook Page is it? posting.json doesn’t say.');
+  const list = async () => {
+    await t.go(`https://business.facebook.com/latest/posts/scheduled_posts?asset_id=${acc.assetId}&business_id=${acc.businessId}`);
+    await sleep(9000);
+    await needLogin(t, 'facebook');
+    await t.wait('The Page’s scheduled list', 40, () => t.ev(() => /Scheduled/.test(document.body.innerText) || null));
+    return t.ev((first: string) => [...document.querySelectorAll<HTMLElement>('[role=row], tr')].filter((r) => (r.innerText ?? '').replace(/\s+/g, ' ').trim().startsWith(first)).length, first);
+  };
+  j.say('Facebook: finding the scheduled reel');
+  const n = await list();
+  if (!n) return { status: 'absent', note: 'Not in the Page’s scheduled list; nothing to remove.' };
+  if (n > 1) throw new ReelError(`The Page’s scheduled list shows it ${n} times. Nothing was removed; look at it in Business Suite.`);
+  // its own row's tick box: the list's actions then work on that row only
+  const tick = await t.ev((first: string) => { const r = [...document.querySelectorAll<HTMLElement>('[role=row], tr')].find((r) => (r.innerText ?? '').replace(/\s+/g, ' ').trim().startsWith(first)); const b = r?.querySelector<HTMLElement>('input[type=checkbox], [role=checkbox]'); if (!b) return null; b.scrollIntoView({ block: 'center' }); const q = b.getBoundingClientRect(); return { x: q.x + q.width / 2, y: q.y + q.height / 2 }; }, first);
+  if (!tick) throw new ReelError('Its row in the Page’s list has no tick box. Nothing was removed.');
+  await t.clickAt(tick); await sleep(1500);
+  // with a row ticked the list's "Actions" menu works on that row
+  const actions = await t.wait('the list’s “Actions”', 12, () => t.spot('[role=button], button', { text: 'Actions', starts: true, scroll: false })).catch(() => null);
+  if (!actions) { await t.clickAt(tick); throw new ReelError('With its row ticked the list shows no “Actions”. Nothing was removed.'); }
+  await t.clickAt(actions); await sleep(1500);
+  const items = await t.ev(() => [...document.querySelectorAll<HTMLElement>('[role=menuitem], [role=menu] [role=button], [role=menu] div, [role=listbox] [role=option]')].filter((e) => e.getBoundingClientRect().width > 0 && e.children.length < 3).map((e) => (e.innerText ?? '').replace(/​/g, '').replace(/\s+/g, ' ').trim()).filter((x) => x && x.length < 40).filter((x, i, a) => a.indexOf(x) === i));
+  const del = items.find((x) => /^(Delete|Delete post|Delete reel|Delete posts)$/i.test(x));
+  if (j.dry) { await t.key('Escape', 'Escape', 27); await sleep(500); await t.clickAt(tick); return { status: 'ready', note: `Found once. Its row's Actions menu offers: ${items.slice(0, 12).join(', ')}. Nothing was removed.` }; }
+  if (!del) { await t.key('Escape', 'Escape', 27); await t.clickAt(tick); throw new ReelError(`Its Actions menu has no Delete (it offers: ${items.slice(0, 12).join(', ')}). Nothing was removed.`); }
+  if (j.signal.aborted) throw new ReelError('Stopped. Nothing was removed.');
+  await t.click('[role=menuitem], [role=menu] [role=button], [role=menu] div, [role=option]', { text: del, starts: true, scroll: false }); await sleep(2000);
+  const sure = await t.wait('Facebook’s confirmation', 15, async () => (await t.spot('[role=dialog] [role=button], [role=dialog] button', { text: del, last: true })) ?? t.spot('[role=dialog] [role=button], [role=dialog] button', { text: 'Delete', last: true }));
+  await t.clickAt(sure); await sleep(6000);
+  if (await list()) throw new ReelError('The Page’s list still shows it after Delete. Look at it in Business Suite.');
+  return { status: 'removed', note: 'Taken out of the Page’s scheduled list; the list no longer shows it.' };
+}
+
+async function ytUnschedule(t: Tab, j: Job): Promise<Unscheduled> {
+  const acc = accounts().youtube, title = read(j, 'youtube.txt').split('\n')[0];
+  if (!acc) throw new ReelError('Which YouTube channel is it? posting.json doesn’t say.');
+  const rows = async () => {
+    await t.go(`https://studio.youtube.com/channel/${acc.channelId}/videos/short`);
+    await sleep(9000);
+    await needLogin(t, 'youtube');
+    await t.wait('Your list of Shorts in Studio', 40, () => t.ev((c: string) => (location.href.includes(c) && !!document.querySelector('ytcp-video-row')) || null, acc.channelId));
+    return t.ev((title: string) => [...document.querySelectorAll<HTMLElement>('ytcp-video-row')].filter((x) => x.innerText.includes(title)).map((x) => x.innerText.replace(/\s+/g, ' ')), title);
+  };
+  j.say('YouTube: finding the scheduled Short');
+  const was = await rows();
+  if (!was.length) return { status: 'absent', note: 'Not in Studio; nothing to remove.' };
+  if (was.length > 1) throw new ReelError(`Studio has ${was.length} videos with this title. Nothing was removed; look at them in Studio.`);
+  if (!/Scheduled/i.test(was[0])) throw new ReelError(`The video in Studio isn’t scheduled (${/Draft|Private|Public|Unlisted/i.exec(was[0])?.[0] ?? 'unknown'}), so it was left alone.`);
+  const row = await t.ev((title: string) => { const r = [...document.querySelectorAll<HTMLElement>('ytcp-video-row')].find((x) => x.innerText.includes(title))!; r.setAttribute('data-hq-gone', '1'); r.scrollIntoView({ block: 'center' }); const q = r.getBoundingClientRect(); return { x: q.x + q.width / 2, y: q.y + q.height / 2 }; }, title);
+  await t.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: row.x, y: row.y }); await sleep(1500);
+  await t.click('[data-hq-gone] [aria-label="Options"], [data-hq-gone] #menu-button', { seconds: 15, what: 'its Options menu' });
+  await sleep(1500);
+  const items = await t.ev(() => [...document.querySelectorAll<HTMLElement>('tp-yt-paper-item, ytcp-text-menu [role=menuitem], ytcp-ve[role=menuitem], [role=menuitem]')].filter((e) => e.getBoundingClientRect().width > 0).map((e) => (e.innerText ?? '').replace(/\s+/g, ' ').trim()).filter((x) => x && x.length < 40).filter((x, i, a) => a.indexOf(x) === i));
+  const del = items.find((x) => /^Delete forever$/i.test(x));
+  if (j.dry) { await t.key('Escape', 'Escape', 27); return { status: 'ready', note: `Found once, Scheduled. Its menu offers: ${items.join(', ')}. Nothing was removed.` }; }
+  if (!del) throw new ReelError(`Its menu has no “Delete forever” (it offers: ${items.join(', ')}). Nothing was removed.`);
+  if (j.signal.aborted) throw new ReelError('Stopped. Nothing was removed.');
+  await t.click('tp-yt-paper-item, tp-yt-iron-dropdown *', { text: 'Delete forever' }); await sleep(2000);
+  await t.click('ytcp-dialog #confirm-checkbox, ytcp-confirmation-dialog #confirm-checkbox, #confirm-checkbox', { seconds: 15, what: 'Studio’s “I understand” box' }); await sleep(800);
+  await t.click('ytcp-dialog #confirm-button, ytcp-confirmation-dialog #confirm-button, #confirm-button', { seconds: 15, what: 'Studio’s “Delete forever” button' }); await sleep(8000);
+  if ((await rows()).length) throw new ReelError('Studio still lists it after Delete forever. Look at it in Studio.');
+  return { status: 'removed', note: 'Deleted from Studio; the Shorts list no longer shows it.' };
+}
+
+const UNDO: Partial<Record<Platform, (t: Tab, j: Job) => Promise<Unscheduled>>> = { instagram: igUnschedule, facebook: fbUnschedule, youtube: ytUnschedule };
+/** Takes one episode's scheduled posts off, one platform after the other (WhatsApp Status is HeyZubi's own and isn't here). */
+export async function unscheduleAll(ep: Episode, list: Platform[], o: { signal: AbortSignal; dry?: boolean; say: (t: string) => void; done: (p: Platform, r: Unscheduled | { error: string; shot?: string }) => void }): Promise<void> {
+  if (busy) throw new ReelError('The posting browser is busy with another episode. Wait until it is done.');
+  const pack = ep.pack!, dir = epFile(ep, pack.folder!), m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)$/.exec(pack.slot ?? '');
+  if (!m) throw new ReelError('The slot isn’t set.');
+  const at = { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]), hh: m[4], mm: m[5], dow: DAYS[new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).getUTCDay()] };
+  busy = true;
+  try {
+    for (const p of list) {
+      const fn = UNDO[p];
+      if (!fn) continue;
+      let tab: Tab | null = null;
+      const rel = `review/unposting-${p}.jpg`;
+      try {
+        o.say(`${TITLE[p]}: opening`);
+        tab = await Tab.open('about:blank', o.signal, [1680, 900]);
+        const r = await fn(tab, { ep, dir, at, say: o.say, signal: o.signal, dry: !!o.dry });
+        r.shot = await tab.shot(epFile(ep, rel)).then(() => rel, () => undefined);
+        o.done(p, r);
+      } catch (e) {
+        const shot = await tab?.shot(epFile(ep, rel)).then(() => rel, () => undefined);
+        if (!(e instanceof ReelError)) console.warn('[reels] unposting', p, (e as Error).message);
         o.done(p, { error: o.signal.aborted ? 'Stopped.' : e instanceof ReelError ? e.message : `The page didn’t work as expected (${String((e as Error).message).slice(0, 120)}).`, shot });
       } finally { await tab?.close(); }
       if (o.signal.aborted) break;
