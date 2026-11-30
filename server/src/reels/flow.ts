@@ -178,7 +178,7 @@ export async function carryOut(id: string, a: Ask, x: { pick?: number; custom?: 
 }
 
 /** The owner said to schedule the approved pack: HeyZubi does it on the box, in its own Chrome (poster.ts). Nothing is published now. */
-export function askSchedule(id: string, words: string, dry = false): string {
+export function askSchedule(id: string, words: string, dry = false, retry = 0): string {
   const e = getEpisode(id)!, p = e.pack;
   if (!p?.slot || !p.folder || e.stages.package.status !== 'done') throw new ReelError('Approve the captions first.');
   // WhatsApp Status is the owner's own phone: it is prepared here, never sent from here.
@@ -221,7 +221,15 @@ export function askSchedule(id: string, words: string, dry = false): string {
           if (!dry) for (const k of ask) if (x.schedule.results[k]?.status === 'asked') x.schedule.results[k] = { status: 'failed', note: 'Stopped before its turn.', at: now() };
           x.stages.schedule.status = x.pack!.platforms.every((k) => ['scheduled', 'live'].includes(x.schedule.results[k]?.status ?? '')) ? 'done' : 'needs_you';
         });
-        if (!dry && Object.values(getEpisode(id)!.schedule.results).some((r) => r.status === 'failed')) announce(id, 'schedule', 'needs');
+        const ep = getEpisode(id)!, failed = ask.filter((k) => ep.schedule.results[k]?.status === 'failed');
+        // A real run that failed somewhere is tried once more by itself before asking the owner. Not after Stop, not on
+        // autopilot (it has its own retry), and not when the posting browser is signed out: that needs the owner anyway.
+        if (!dry && failed.length && retry === 0 && !signal.aborted && !ep.autopilot?.on && failed.every((k) => signedIn()[k])) {
+          post(id, `**Not scheduled yet: ${failed.map((k) => TITLE[k]).join(', ')}.** Trying once more by itself.`, { step: true });
+          setTimeout(() => {
+            try { post(id, askSchedule(id, words, false, 1), { step: true }); } catch (err) { post(id, (err as Error).message, { error: true }); announce(id, 'schedule', 'needs'); }
+          }, 5000);
+        } else if (!dry && Object.values(ep.schedule.results).some((r) => r.status === 'failed')) announce(id, 'schedule', 'needs');
       } catch { /* the episode was deleted */ }
     }
   })();
