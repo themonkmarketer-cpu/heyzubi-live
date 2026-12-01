@@ -85,7 +85,8 @@ export const release = (id: string) => { running.delete(id); };
 export function stop(id: string): boolean { const r = running.get(id); if (!r) return false; r.ctrl.abort(); return true; }
 
 // ---------- writing ----------
-const RULES = () => ['foundation.md', 'characters.md', 'rules.md'].map((f) => seriesText(f)).filter(Boolean).join('\n\n---\n\n');
+// breakouts.md: what the series' own numbers say makes an episode travel (hook shape, payback); a series without one skips it
+const RULES = () => ['foundation.md', 'characters.md', 'rules.md', 'breakouts.md'].map((f) => seriesText(f)).filter(Boolean).join('\n\n---\n\n');
 const pastList = () => series().history.map((h) => `Ep ${h.num} “${h.title}”: ${h.trade}; AI Employee ${h.aiEmployee}; cast ${h.cast.join(', ')}; hook: ${h.hook.join(' / ')}`).join('\n');
 const HEAD = () => `You are the head writer of the cartoon reel series “${series().name}” (${series().handle}). You write for US small-business owners. The series bible below is binding; where it disagrees with your instinct, the bible wins. Never invent abilities for an AI Employee: it only does what a texting or Telegram assistant really can (text the shop's own customers, read a list the owner gave it, answer from it, remind, sort, report), and the owner approves anything risky. Original characters only, no real people, no brands.\n\n# SERIES BIBLE\n${RULES()}`;
 
