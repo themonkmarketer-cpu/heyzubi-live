@@ -125,6 +125,8 @@ async function runScript(id: string, signal: AbortSignal, opts: Record<string, a
   const prior = e.script && opts.note ? e.script : null;
   const voices = sr.voices.map((v) => `${v.id}: ${v.name} (${v.note})`).join('\n');
   const seriesCast = sr.cast.map((c) => `${c.key}: ${c.name}, ${c.about}`).join('\n');
+  // New people must never be mistaken for the series' own cast (Murtaza, 1 Dec 2026).
+  const apart = sr.cast.length ? `\n\nNEW PEOPLE MUST LOOK NOTHING LIKE THE SERIES CAST. Their locked looks:\n${sr.cast.map((c) => `${c.name}: ${c.lock}`).join('\n')}\nEvery new person (owner, customer, extra) differs from each of them in face shape and age look, hair (colour, length, or none), facial hair, and clothing style and colours. If one of them has a grey or white beard, no new man has one; if one wears a hoodie, no new person does. Write each new person's "lock" and "imagePrompt" so the difference is plain.` : '';
   say(id, 'script', prior ? 'Rewriting with your notes' : 'Writing the script');
   const history = [...sr.history, ...seriesEpisodes().filter((x) => x.id !== id && x.script).map((x) => ({ num: x.num, title: x.title, trade: x.script!.trade, aiEmployee: x.script!.aiEmployee.name, lines: spoken(x.script!).map((l) => l.line!), slot: null, usd: null, status: '', cast: [], hook: [] }))];
   const fix = (s: Script): Script => {
@@ -135,7 +137,7 @@ async function runScript(id: string, signal: AbortSignal, opts: Record<string, a
   const s = await askJson<Script>({
     instructions: HEAD(), signal, minutes: 15, tries: 4, lenient: true,
     onTry: (n, pr) => n > 1 && say(id, 'script', `Fixing ${pr.length} rule${pr.length === 1 ? '' : 's'} (try ${n})`),
-    prompt: `Write the whole script for Episode ${e.num} as JSON in exactly this shape:\n${SCRIPT_SHAPE()}\n\nSTORY (chosen by the owner):\n${JSON.stringify(p)}\n\n${F.beats}\n\nSERIES CAST you may use (never redesign them):\n${seriesCast}\n\nVOICES for new people (pick by age and energy; use the exact id; ${F.voiceNote}):\n${voices}\n\nWHAT PEOPLE TYPE (autocomplete, US, today). The primary phrase must come from here if anything fits; copy the evidence:\n${sug.join('\n') || '(could not be reached: choose the plainest phrase an owner or customer would type and leave evidence empty)'}\n\nEARLIER EPISODES: no line, joke or handoff may repeat.\n${pastList()}\n\nAN EARLIER SHOT LIST IN THIS STYLE (for the level of detail, not the content):\n${seriesText('example-prompts.md').slice(0, 7000)}${prior ? `\n\nTHE CURRENT SCRIPT, and what the owner wants changed: “${String(opts.note).slice(0, 2000)}”. Change only what that needs.\n${JSON.stringify(prior)}` : ''}${e.notes?.length ? `\n\nTHE OWNER'S STANDING NOTES: ${e.notes.join(' / ')}` : ''}`,
+    prompt: `Write the whole script for Episode ${e.num} as JSON in exactly this shape:\n${SCRIPT_SHAPE()}\n\nSTORY (chosen by the owner):\n${JSON.stringify(p)}\n\n${F.beats}\n\nSERIES CAST you may use (never redesign them):\n${seriesCast}${apart}\n\nVOICES for new people (pick by age and energy; use the exact id; ${F.voiceNote}):\n${voices}\n\nWHAT PEOPLE TYPE (autocomplete, US, today). The primary phrase must come from here if anything fits; copy the evidence:\n${sug.join('\n') || '(could not be reached: choose the plainest phrase an owner or customer would type and leave evidence empty)'}\n\nEARLIER EPISODES: no line, joke or handoff may repeat.\n${pastList()}\n\nAN EARLIER SHOT LIST IN THIS STYLE (for the level of detail, not the content):\n${seriesText('example-prompts.md').slice(0, 7000)}${prior ? `\n\nTHE CURRENT SCRIPT, and what the owner wants changed: “${String(opts.note).slice(0, 2000)}”. Change only what that needs.\n${JSON.stringify(prior)}` : ''}${e.notes?.length ? `\n\nTHE OWNER'S STANDING NOTES: ${e.notes.join(' / ')}` : ''}`,
     check: (v) => {
       try { fix(v); } catch { return ['the shape is wrong']; }
       if (!Array.isArray(v.parts) || v.parts.length !== 2 || !v.screens || !Array.isArray(v.cast)) return ['parts (two), cast and screens are all needed'];
@@ -165,13 +167,33 @@ export function recheck(e: Episode) {
 
 // ---------- making ----------
 export const left = (e: Episode) => Math.max(0, e.capUsd - spent(e));
-async function makeImage(id: string, key: string, signal: AbortSignal) {
+/**
+ * Whether a new person's picture could be mistaken for one of the series' own cast (Leo, Unc): looked at side by side.
+ * Returns that character and what to change, or null. A check that can't run says nothing (the owner still sees the cast).
+ */
+async function lookalike(e: Episode, key: string, signal: AbortSignal): Promise<{ name: string; how: string } | null> {
+  const sr = series(), c = e.cast.find((x) => x.key === key)!;
+  const mains = sr.cast.filter((k) => k.image && fs.existsSync(path.join(seriesDir(), k.image)));
+  if (!mains.length || !c.image) return null;
+  try {
+    const r = await askJson<{ like: string; how: string }>({
+      instructions: 'You compare cartoon characters in one series. A new side character must never be mistakable for one of the series\' main characters. Resembling means a similar face and age look together with the same kind of hair or facial hair (for example a grey beard) or the same clothing style and colours. Different people of the same age are fine when face, hair, facial hair and clothes are clearly different.',
+      images: [{ label: `New: ${c.name}`, file: epFile(e, c.image) }, ...mains.map((k) => ({ label: `Main character: ${k.name}`, file: path.join(seriesDir(), k.image!) }))],
+      prompt: `Could viewers mistake ${c.name} for ${mains.map((k) => k.name).join(' or ')}? JSON: {"like": "" if not, else that main character's name, "how": "if like: what to change in ${c.name}'s look so they are clearly different, under 25 words"}`,
+      check: (v) => (typeof v?.like === 'string' ? [] : ['"like" must be a string']), tries: 2, minutes: 4, signal,
+    });
+    const m = mains.find((k) => r.like && r.like.toLowerCase().includes(k.name.toLowerCase()));
+    return m ? { name: m.name, how: String(r.how ?? '').slice(0, 200) } : null;
+  } catch (err) { if (signal.aborted) throw err; return null; }
+}
+async function makeImage(id: string, key: string, signal: AbortSignal, again = false): Promise<void> {
   let e = getEpisode(id)!;
   const sr = series(), c = e.cast.find((x) => x.key === key)!;
   const n = e.ledger.filter((l) => l.what.startsWith(`${c.name} image`)).length + 1;
+  const unlike = sr.cast.length ? ` This person looks nothing like ${sr.cast.map((k) => `${k.name} (${k.lock})`).join(' or ')}: a clearly different face, hair, facial hair and clothes.` : '';
   const prompt = c.kind === 'sheet'
-    ? `${sr.sheetStyle} ${c.imagePrompt}`
-    : `Use the reference sheet ONLY for its rendering style and lighting; this is a completely different new person. A vertical 9:16 still in Pixar-style 3D feature animation: ${c.imagePrompt} Warm light, soft global illumination, shallow depth of field, feature-film polish. No text, no signs, no logos, no brand names, no watermark.`;
+    ? `${sr.sheetStyle} ${c.imagePrompt}${unlike}`
+    : `Use the reference sheet ONLY for its rendering style and lighting; this is a completely different new person. A vertical 9:16 still in Pixar-style 3D feature animation: ${c.imagePrompt}${unlike} Warm light, soft global illumination, shallow depth of field, feature-film polish. No text, no signs, no logos, no brand names, no watermark.`;
   const body = imageBody(prompt, sr.styleRefAsset, c.kind === 'sheet');
   let task = c.task;
   // A job already sent is waited for where it went; a new one goes to the provider chosen in Connections.
@@ -193,6 +215,17 @@ async function makeImage(id: string, key: string, signal: AbortSignal) {
   const asset = await tvUpload(epFile(e, jpg), 'image');
   patch(id, (x) => { const m = x.cast.find((q) => q.key === key)!; m.image = jpg; m.imageAsset = asset; m.imageUsd = (m.imageUsd ?? 0) + res.usd; delete m.task; delete m.taskBy; const l = x.ledger.find((q) => q.task === task); if (l) { l.usd = res.usd; l.state = 'completed'; } });
   e = getEpisode(id)!;
+  // Looked at beside the series' own cast: a lookalike is drawn once more with the difference spelled out, and if it
+  // still looks like them the owner is told on the Cast step.
+  say(id, 'cast', `Checking ${c.name} doesn’t look like ${sr.cast.map((k) => k.name).join(' or ') || 'the series cast'}`);
+  const like = await lookalike(e, key, signal);
+  patch(id, (x) => { const m = x.cast.find((q) => q.key === key)!; if (like) m.lookalike = like.name; else delete m.lookalike; });
+  if (!like) return;
+  log(id, 'cast', 'info', `${c.name} looks like ${like.name}${again ? ' after a second drawing' : ''}: ${like.how}`);
+  if (again || left(getEpisode(id)!) < est + 0.01) return;
+  patch(id, (x) => { const m = x.cast.find((q) => q.key === key)!; m.imagePrompt = `${m.imagePrompt ?? ''} Unlike ${like.name}: ${like.how}`.slice(0, 2500); });
+  say(id, 'cast', `${c.name} looked like ${like.name}: drawing again`);
+  await makeImage(id, key, signal, true);
 }
 async function makeVoice(id: string, key: string, signal: AbortSignal) {
   const e = getEpisode(id)!, c = e.cast.find((x) => x.key === key)!;

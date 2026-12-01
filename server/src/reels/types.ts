@@ -43,6 +43,8 @@ export interface CastMember {
   /** series = already made (sheet and voice in the series), sheet = new character sheet, ref = one reference image, described = words only. */
   kind: 'series' | 'sheet' | 'ref' | 'described';
   castLine: string; lock: string; imagePrompt?: string;
+  /** The series' own character this new person's picture still looks like (after one redrawing). */
+  lookalike?: string;
   voice?: { voiceId: string; voiceName: string; stability: number; similarity: number; sample: string };
   parts: number[];
   /** Filled while making it. */

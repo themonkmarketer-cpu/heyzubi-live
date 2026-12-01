@@ -691,7 +691,8 @@ export async function pinComments(list: PinJob[], o: { signal: AbortSignal; dry?
           await t.click('ytd-comments #contenteditable-root');
           await t.send('Input.insertText', { text: v.text });
           await sleep(1000);
-          const typed = await t.text('ytd-comments #contenteditable-root');
+          // YouTube's box shows each emoji as a picture: it is read back as the emoji its picture stands for
+          const typed = await t.ev(() => { const root = document.querySelector('ytd-comments #contenteditable-root'); if (!root) return null; const walk = (n: Node): string => n.nodeType === 3 ? n.textContent ?? '' : n.nodeName === 'IMG' ? ((n as HTMLImageElement).alt || '') : n.nodeName === 'BR' ? '\n' : [...n.childNodes].map(walk).join('') + (/^(DIV|P)$/.test(n.nodeName) ? '\n' : ''); return walk(root); });
           if (!same(typed ?? '', v.text)) throw new ReelError('The comment didn’t read back right; nothing was posted.');
           await t.click('ytd-comments #submit-button button, ytd-comments #submit-button');
           await t.wait('The new comment', 40, async () => (await comments()).some((c) => c.mine && c.text.startsWith(first.slice(0, 30))) || null);

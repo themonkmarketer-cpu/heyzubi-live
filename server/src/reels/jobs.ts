@@ -163,7 +163,7 @@ export async function instagramBrief(dry = false): Promise<{ sent: boolean; text
 
 export function initJobs() {
   const guard = (name: string, f: () => Promise<unknown>) => () => { void f().catch((e) => { console.warn(`[jobs] ${name}:`, (e as Error).message); tellOwner(`${name} didn’t run: ${String((e as Error).message).slice(0, 160)}`, 'error'); }); };
-  new Cron('0 23 * * *', { timezone: IST, protect: true }, guard('YouTube comments', () => youtubeComments()));
+  // The daily YouTube comment (posted and pinned once a Short is public) is off: Murtaza, 1 Dec 2026, "not required anymore".
   new Cron('30 7 * * *', { timezone: IST, protect: true }, guard('Instagram brief', () => instagramBrief()));
   setK('jobs-started', String(now()));
 }

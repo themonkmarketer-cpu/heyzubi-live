@@ -62,6 +62,7 @@ export function FactoryPage({ id, onBack, onKeys }: { id: string; onBack: () => 
   const [chatErr, setChatErr] = useState<string | null>(null);
   const [pick, setPick] = useState<number | null>(null);
   const [going, setGoing] = useState(false);
+  const [autoGoing, setAutoGoing] = useState(false);
   const loadChat = useCallback(() => { socialApi.chat(id, null).then((c) => { setChat(c); setChatErr(null); }).catch((e) => setChatErr((e as Error).message)); }, [id]);
   useEffect(() => {
     loadChat();
@@ -91,6 +92,9 @@ export function FactoryPage({ id, onBack, onKeys }: { id: string; onBack: () => 
   const V = VIEWS[cur.id];
   const asks = chat?.messages.slice().reverse().find((m) => m.data.proposals?.some((p) => p.state === 'open'))?.data.proposals?.filter((p) => p.state === 'open') ?? [];
   const g = gateOf(ep, cur.id, asks, pick), ready = !!g.ask && !g.needPick && !chat?.busy && !going;
+  // Autopilot from where the episode is now up to the final cut, offered on every step up to Render while there is no cut yet.
+  const openTab = TABS.find((t) => stateOf(ep, t) !== 'done')?.id ?? 'schedule', RI = TABS.findIndex((t) => t.id === 'render');
+  const canAutoToCut = !ep.autopilot?.on && TABS.findIndex((t) => t.id === cur.id) <= RI && TABS.findIndex((t) => t.id === openTab) <= RI && !['done', 'needs_you'].includes(ep.stages.edit.status);
   const go = () => { if (!g.ask || !g.say) return; setGoing(true); void act(async () => { setChat(await socialApi.say(id, g.say!, null)); setPick(null); load(); }).finally(() => setGoing(false)); };
   return (
     <div className="fx">
@@ -124,6 +128,10 @@ export function FactoryPage({ id, onBack, onKeys }: { id: string; onBack: () => 
           {error && <div className="social__note is-bad" role="alert"><AlertTriangle size={15} aria-hidden /><span>{error}</span><button type="button" className="link-btn" onClick={() => setError(null)}>Dismiss</button></div>}
           <div className="fx__title"><h2>{cur.name}</h2><span className={`fx__chip is-${s}`}>{s === 'needs' ? 'Waiting for your answer' : SAYS[s]}</span>{s !== 'todo' && cur.next !== 'Done' && <small>Next: {cur.next}</small>}
             <span className="fx__sp" />
+            {canAutoToCut && <button type="button" className="btn btn--secondary btn--sm" disabled={autoGoing} title={`Zubi answers every step from ${TABS.find((t) => t.id === openTab)?.name} to the final cut by itself, then stops for your approval`}
+              onClick={() => { setAutoGoing(true); void act(async () => { await socialApi.autopilot(ep.id, { from: openTab, to: 'render', dry: false }); load(); }).finally(() => setAutoGoing(false)); }}>
+              {autoGoing ? <Loader2 size={13} className="spin" aria-hidden /> : <Rocket size={13} aria-hidden />} Autopilot
+            </button>}
             <button type="button" className={`btn btn--sm ${g.done ? 'btn--secondary fx__go is-done' : 'btn--primary fx__go'}`} disabled={!ready} title={g.done ? undefined : !g.ask ? 'Active when Zubi asks for this in the Zubi window' : g.needPick ? g.needPick : chat?.busy ? `${chat.agent} is still working` : undefined} onClick={go}>
               {going ? <Loader2 size={13} className="spin" aria-hidden /> : g.done ? <CheckIcon size={13} aria-hidden /> : null}{g.label}
             </button>
