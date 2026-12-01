@@ -364,12 +364,63 @@ async function renderOne(id: string, part: number, kind: 'part' | 'shot', o: { s
   if (kind === 'part') patch(id, (x) => { x.render.parts[part - 1].picked = vn; x.review[part - 1] = null; x.render.parts[part - 1].versions.forEach((q) => { if (q.kind === 'shot') q.note = `[off] ${q.note ?? ''}`; }); });
   log(id, o.stage, 'info', `${kind === 'shot' ? `Part ${part} shot ${o.shot}` : `Part ${part}`} is ready ($${res.usd.toFixed(2)})`);
 }
+/**
+ * A new TopView key can be a new workspace, where nothing uploaded under the old key exists ("Media is unavailable in
+ * this workspace"). Every file the series and this episode send by reference is uploaded again from its local copy:
+ * the series cast's pictures and voices, the style picture, the reference video, this episode's cast, the storyboard's
+ * saved references and Part 1's clip from Part 2. Uploads are free; nothing is rendered here.
+ */
+async function rehomeAssets(id: string, tell: (t: string) => void): Promise<void> {
+  const dir = seriesDir(), file = path.join(dir, 'series.json'), sr = JSON.parse(fs.readFileSync(file, 'utf8')) as ReturnType<typeof series>;
+  const moved = new Map<string, string>();
+  const again = async (old: string | undefined, f: string | undefined, kind: 'image' | 'audio' | 'video') => {
+    if (!old || !f || !fs.existsSync(f)) return old;
+    if (!moved.has(old)) moved.set(old, await tvUpload(f, kind));
+    return moved.get(old)!;
+  };
+  tell('Uploading the series’ pictures and voices to the new TopView workspace');
+  for (const k of sr.cast) {
+    k.imageAsset = (await again(k.imageAsset, k.image && path.join(dir, k.image), 'image')) ?? k.imageAsset;
+    k.voiceAsset = (await again(k.voiceAsset, k.voice && path.join(dir, k.voice), 'audio')) ?? k.voiceAsset;
+  }
+  sr.styleRefAsset = (await again(sr.styleRefAsset, sr.styleRefFile && path.join(dir, sr.styleRefFile), 'image')) ?? sr.styleRefAsset;
+  sr.refVideoAsset = (await again(sr.refVideoAsset, sr.refVideoFile && path.join(dir, sr.refVideoFile), 'video')) ?? sr.refVideoAsset;
+  sr.updatedAt = new Date().toISOString();
+  fs.writeFileSync(file, JSON.stringify(sr, null, 2) + '\n');
+  tell('Uploading this episode’s cast and references');
+  const e = getEpisode(id)!, s2 = e.screens.find((x) => x.id === 's2');
+  const cast = new Map<string, { imageAsset?: string; voiceAsset?: string }>();
+  for (const c of e.cast) {
+    const k = sr.cast.find((q) => q.key === c.key);
+    cast.set(c.key, c.kind === 'series' && k
+      ? { imageAsset: k.imageAsset, voiceAsset: k.voiceAsset }
+      : { imageAsset: await again(c.imageAsset, c.image && epFile(e, c.image), 'image'), voiceAsset: await again(c.voiceAsset, c.voiceFile && epFile(e, c.voiceFile), 'audio') });
+  }
+  for (const d of e.storyboard?.refData ?? []) for (const r of d?.images ?? []) if (r.name === 'Screen' && s2) await again(r.asset, epFile(e, s2.png), 'image');
+  const lead = e.render.lead ? await again(e.render.lead.asset, epFile(e, e.render.lead.file), 'video') : undefined;
+  patch(id, (x) => {
+    for (const c of x.cast) { const n = cast.get(c.key); if (n?.imageAsset) c.imageAsset = n.imageAsset; if (n?.voiceAsset) c.voiceAsset = n.voiceAsset; }
+    for (const d of x.storyboard?.refData ?? []) { for (const r of d?.images ?? []) r.asset = moved.get(r.asset) ?? r.asset; for (const r of d?.audio ?? []) r.asset = moved.get(r.asset) ?? r.asset; }
+    if (x.render.lead && lead) x.render.lead.asset = lead;
+  });
+  log(id, 'render', 'info', `Uploaded ${moved.size} reference files again to TopView's new workspace`);
+}
+const WORKSPACE = /MEDIA_NOT_FOUND|unavailable in this workspace/i;
+
 async function runRender(id: string, signal: AbortSignal, opts: Record<string, any>): Promise<boolean> {
   const e = getEpisode(id)!;
   // Part 2 first, then Part 1 with the lead's clip from it. One at a time also keeps each price check against what is really left.
   const want: number[] = opts.part ? [Number(opts.part)] : [2, 1].filter((p) => e.render.parts[p - 1].picked === null);
+  let rehomed = false;
   for (const p of want) {
-    await renderOne(id, p, 'part', { signal, note: opts.note, stage: 'render' });
+    try { await renderOne(id, p, 'part', { signal, note: opts.note, stage: 'render' }); }
+    catch (err) {
+      // the files it refers to are in the old key's workspace: upload them again once, then send it again
+      if (rehomed || !WORKSPACE.test((err as Error).message)) throw err;
+      rehomed = true;
+      await rehomeAssets(id, (t) => say(id, 'render', t));
+      await renderOne(id, p, 'part', { signal, note: opts.note, stage: 'render' });
+    }
     if (p === 2 && want.includes(1)) {
       const rv = await reviewPart(getEpisode(id)!, 2, { signal, say: (t) => say(id, 'render', t) });
       patch(id, (x) => { x.review[1] = { ...rv, notes: ['[again]'] }; });
