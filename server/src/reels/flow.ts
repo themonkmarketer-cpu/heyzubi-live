@@ -22,7 +22,9 @@ export const setConversing = (f: (id: string) => boolean) => { conversing = f; }
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const gate = (kind: GateKind, label: string, args: Record<string, any> = {}, cost?: number): Ask => ({ kind, label, args, ...(cost !== undefined ? { usd: cost } : {}), state: 'open' });
 const bad = (l: { ok: boolean; label: string; detail?: string }[]) => l.filter((c) => !c.ok);
-const CAP = 9;
+/** The spending limit a new episode gets (dollars). */
+export const EPISODE_CAP = 9;
+const CAP = EPISODE_CAP;
 const NAME: Record<StageId, string> = { story: 'Story', script: 'Script', cast: 'Cast', screens: 'Screens', storyboard: 'Storyboard', render: 'Render', review: 'The check of the parts', edit: 'The cut', cover: 'Cover', package: 'Captions', schedule: 'Schedule' };
 const STARTED: Partial<Record<StageId, string>> = { story: 'Thinking up four stories', script: 'Building the script', cast: 'Building the cast', screens: 'Drawing the screens', storyboard: 'Building the storyboard and asking TopView for the price (free)', render: 'Rendering: Part 2 first, then Part 1', review: 'Checking both parts', edit: 'Making the cut', cover: 'Pulling cover frames from the cut', package: 'Writing the captions' };
 

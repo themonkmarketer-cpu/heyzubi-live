@@ -880,6 +880,43 @@ export async function unscheduleAll(ep: Episode, list: Platform[], o: { signal: 
   } finally { busy = false; await closeBrowser(); }
 }
 
+// ---------- TopView's balance (its API has no balance call; its own Usage page shows it) ----------
+let tvBalance: { usd: number; at: number } | null = null;
+/** The available paid balance on TopView, read from platform.topview.ai/usage in the posting profile (signed in there by the owner). */
+export async function topviewBalance(maxAgeMs = 60_000): Promise<number> {
+  if (tvBalance && Date.now() - tvBalance.at < maxAgeMs) return tvBalance.usd;
+  if (busy) throw new ReelError('HeyZubi’s posting browser is busy right now, so TopView’s balance can’t be read. Nothing was started; try again in a minute.');
+  busy = true;
+  let t: Tab | null = null;
+  try {
+    t = await Tab.open('about:blank', AbortSignal.timeout(120_000), [1400, 1000]);
+    await t.go('https://platform.topview.ai/usage');
+    const from = Date.now();
+    const r = await t.wait('TopView’s balance', 45, async () => {
+      const v = await t!.ev(() => {
+        const x = document.body.innerText.replace(/\s+/g, ' ');
+        const m = /Available paid balance \$([\d,]+(?:\.\d+)?)/.exec(x) ?? /Available balance \$([\d,]+(?:\.\d+)?)/.exec(x);
+        if (m) return { usd: Number(m[1].replace(/,/g, '')) };
+        return /Log in to Topview|Login →/.test(x) ? { out: true } : null;
+      });
+      // the page shows "Login" for a moment before the session loads
+      return v && 'out' in v && Date.now() - from < 15_000 ? null : v;
+    });
+    if ('out' in r) throw new ReelError('HeyZubi’s posting browser isn’t signed in to TopView, so its balance can’t be checked and nothing was started. Sign in to TopView again on Zubi’s screen.');
+    tvBalance = { usd: r.usd, at: Date.now() };
+    return r.usd;
+  } catch (e) {
+    if (e instanceof ReelError) throw e;
+    throw new ReelError(`TopView’s balance couldn’t be read (${String((e as Error).message).slice(0, 100)}), so nothing was started.`);
+  } finally { await t?.close(); busy = false; await closeBrowser(); }
+}
+/** Nothing starts unless TopView's balance covers what the episode may still spend. */
+export async function ensureTopviewFunds(need: number): Promise<number> {
+  const usd = await topviewBalance();
+  if (usd + 1e-6 < need) throw new ReelError(`Not started: TopView’s balance is $${usd.toFixed(2)}, and this episode may need up to $${need.toFixed(2)} (its limit). Top up TopView first.`);
+  return usd;
+}
+
 /** A series' accounts, as the owner types them in (any can stay empty until the series launches). */
 export function setAccounts(a: { instagram?: string; facebookPage?: string; facebookAsset?: string; facebookBusiness?: string; youtubeChannel?: string; youtubeHandle?: string }): Accounts {
   const t = (v: unknown, n: number) => String(v ?? '').trim().slice(0, n);

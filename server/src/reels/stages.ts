@@ -13,6 +13,7 @@ import { buildScreens } from './screens.js';
 import { allEpisodes, ensureDir, epDir, epFile, formula, inSeries, seriesEpisodes, seriesOf, getEpisode, getKey, listEpisodes, log, ownerOf, patch, ReelError, series, seriesDir, seriesText, slots, spent } from './store.js';
 import { STAGES, type CastMember, type Episode, type PartReview, type RenderVersion, type Script, type StageId, type StoryOption } from './types.js';
 import { askJson, autocomplete } from './writer.js';
+import { ensureTopviewFunds } from './poster.js';
 
 const running = new Map<string, { stage: StageId; ctrl: AbortController }>();
 /** Told when a step starts, waits for the owner or stops (flow.ts puts it in the Zubi window). */
@@ -92,6 +93,8 @@ const HEAD = () => `You are the head writer of the cartoon reel series “${seri
 
 async function runStory(id: string, signal: AbortSignal): Promise<boolean> {
   const e = getEpisode(id)!, F = formula();
+  // Not even the stories are written unless TopView can pay for the rest of the episode (Murtaza, 2 Dec 2026).
+  if (e.render.provider === 'topview') { say(id, 'story', 'Checking TopView’s balance'); await ensureTopviewFunds(Math.max(0, (e.capUsd || 9) - spent(e))); }
   say(id, 'story', 'Thinking up four stories');
   const mine = listEpisodes(ownerOf(id)!).filter((x) => x.id !== id && x.script).map((x) => `Ep ${x.num} “${x.title}”: ${x.script!.trade}; AI Employee ${x.script!.aiEmployee.name}`).join('\n');
   const r = await askJson<{ options: StoryOption[] }>({

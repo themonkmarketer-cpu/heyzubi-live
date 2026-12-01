@@ -14,12 +14,12 @@ import { enqueue } from '../agent/loop.js';
 import { giveToHermes } from '../engine.js';
 import { env } from '../env.js';
 import { packChecks } from './checks.js';
-import { accounts, browserOpen, closeBrowser, openForSignIn, openUrlForSignIn, PLATFORMS, postingBusy, setAccounts, signedIn, type Platform } from './poster.js';
+import { accounts, browserOpen, closeBrowser, ensureTopviewFunds, openForSignIn, openUrlForSignIn, PLATFORMS, postingBusy, setAccounts, signedIn, type Platform } from './poster.js';
 import { genPrefs, GENS, hfLogin, hfStatus, kieCheck, setGenPrefs, tvCheck, ProviderError, type Gen } from './providers.js';
 import { chat, decide, editShot, send, startAutopilot, stopAutopilot, stopChat, tidyLooks } from './agent.js';
 import { partFile } from './edit.js';
 import { grab } from './media.js';
-import { askSchedule, askUnschedule, markSchedule } from './flow.js';
+import { askSchedule, askUnschedule, EPISODE_CAP, markSchedule } from './flow.js';
 import { openStudio, putBack, studioReady, studioState } from './studio.js';
 import { addCover, approve, blocked, changeCut, importPart, isRunning, left, pickVersion, quoteRender, quoteRetake, recheck, retake, revoice, shotTime, start, stop } from './stages.js';
 import { allEpisodes, createShow, currentSeries, fillShow, DEFAULT_SERIES, importable, importDir, inSeries, seriesOf, setupOf, showExists, shows, updateShow } from './store.js';
@@ -91,6 +91,8 @@ socialApi.put('/gen', async (c) => {
   return c.json(setGenPrefs({ ...(b.pictures ? { pictures: b.pictures } : {}), ...(b.videos ? { videos: b.videos } : {}), ...(rate !== undefined ? { hfUsd: rate } : {}) }));
 });
 socialApi.post('/gen/higgsfield/login', async (c) => { await hfLogin(openUrlForSignIn); return c.json({ ok: true }); });
+/** TopView's own site, so its Billing page (the only place the balance shows) can be read before an episode starts. */
+socialApi.post('/gen/topview/login', async (c) => { await openUrlForSignIn('https://platform.topview.ai/billing'); return c.json({ ok: true }); });
 // ---------- series: the list, a new one, its name and handle, its accounts ----------
 socialApi.get('/shows', (c) => c.json({ list: shows().map((x) => ({ ...x, ready: inSeries(x.id, seriesReady), episodes: allEpisodes().filter((e) => seriesOf(e) === x.id).length, setup: setupOf(x.id) })), importable: importable(), importDir: importDir() }));
 socialApi.post('/shows', async (c) => { const b = await body(c); const how = b.how === 'copy' || b.how === 'import' ? b.how : 'blank'; return c.json({ show: createShow({ name: STR(b.name, 80), handle: STR(b.handle, 40), how, from: STR(b.from, 40), folder: STR(b.folder, 80), language: STR(b.language, 40), niche: STR(b.niche, 120) }) }); });
@@ -106,6 +108,8 @@ socialApi.post('/episodes', async (c) => {
   const num = Number(b.num) || nextNum(u);
   if (!(num > 0 && num < 1000)) throw new ReelError('Give the episode a number.');
   if (listEpisodes(u).some((x) => x.num === num) || series().history.some((h) => h.num === num)) throw new ReelError(`Episode ${num} already exists.`);
+  // Never started, not even its stories, unless TopView can pay for it (Murtaza, 2 Dec 2026).
+  if (genPrefs().videos === 'topview' || genPrefs().pictures === 'topview') await ensureTopviewFunds(EPISODE_CAP);
   const e = newEpisode(u, { num, brief: String(b.brief ?? '').trim().slice(0, 1500), hookStyle: String(b.hookStyle ?? '').slice(0, 120), capUsd: 0 });
   { const v = genPrefs().videos; if (v !== 'topview') patch(e.id, (x) => { x.render.provider = v; }); }
   log(e.id, null, 'info', `Episode ${num} started`);
