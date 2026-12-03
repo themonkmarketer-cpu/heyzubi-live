@@ -50,6 +50,8 @@ export interface Series {
   slots: { id: string; time: string; us: string }[]; cast: SeriesCast[]; voices: SeriesVoice[]; history: PastEpisode[]; assetsExpire: string; hookTypes: string[]; styleRefAsset: string; updatedAt: string; youtubePlaylist?: string;
   /** Local copies (in the series folder) of the style picture and the reference video, so they can be uploaded again to a new TopView workspace. */
   styleRefFile?: string; refVideoFile?: string;
+  /** Where this series' episodes go by default (Leo: no Facebook Page from 3 Dec 2026). */
+  platforms?: string[];
   /** Landing pages of episodes made in HeyZubi, by episode number: the page and a small picture of it (series/pages/…). */
   pages?: Record<string, { url: string; preview?: string }>;
 }

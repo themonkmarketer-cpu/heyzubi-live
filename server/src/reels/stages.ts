@@ -597,7 +597,7 @@ async function runPackage(id: string, signal: AbortSignal): Promise<boolean> {
     keywords: [kw.primary, kw.ownerSide, ...kw.secondary, 'AI Employee (AI Agent)', 'AI for small business'].filter(Boolean), facebookTags: tags, youtubeTitle: clean(kw.youtubeTitle),
     youtubeDescription: clean(`${s.caption.line1} ${s.caption.story}\n\n${s.tip}\n\nThis episode covers ${list([kw.primary, kw.ownerSide, ...kw.secondary])}.\n\n${sr.name}, Episode ${e.num}. ${F.youtube[0]}\n\n${F.youtube[1]} ${sr.courseLine.replace(/is in my bio/i, 'is linked on my channel')}\n${sr.youtubeLink}\n\n${F.youtube[2]}\n\n${F.youtube[3]} #${s.trade.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24)}`),
     youtubeTags: [...new Set([kw.primary, kw.ownerSide, ...kw.secondary, 'AI Employee', 'AI agent', 'AI for small business', sr.name, s.trade])].filter(Boolean), keywordPlaces: places,
-    slot: e.pack?.slot ?? free?.at ?? null, platforms: e.pack?.platforms ?? ['instagram', 'facebook', 'youtube', 'whatsapp'], checks: [], folder: null,
+    slot: e.pack?.slot ?? free?.at ?? null, platforms: e.pack?.platforms ?? series().platforms ?? ['instagram', 'facebook', 'youtube', 'whatsapp'], checks: [], folder: null,
     whatsapp: clean(`${s.caption.line1.trim()} ${before.join(' ')} ${F.whatsappEnd}`.replace(/\s+/g, ' ')),
     youtubeComment: clean(`${sr.commentBase.replace(/is in my bio/i, 'is linked on my channel')} ${s.question}`),
   };

@@ -185,12 +185,14 @@ export async function carryOut(id: string, a: Ask, x: { pick?: number; custom?: 
  * WhatsApp Status off its timer. Each is found by its own words and time and removed only when exactly one matches.
  * dry: each is found and opened, and nothing is removed. Runs beside a cut being made (it uses only the posting browser).
  */
-export function askUnschedule(id: string, dry = false): string {
+export function askUnschedule(id: string, dry = false, only?: Platform[], drop = false): string {
   const e = getEpisode(id)!, p = e.pack;
   if (!p?.slot || !p.folder) throw new ReelError('This episode has no publish pack, so nothing of it is scheduled.');
   if (postingBusy()) throw new ReelError('The posting browser is busy with another episode. Wait until it is done.');
-  const list = PLATFORMS.filter((k) => k !== 'whatsapp' && p.platforms.includes(k)), l = slotLabel(p.slot), ac = new AbortController();
-  if (!dry && e.schedule.results.whatsapp?.status === 'scheduled' && !e.schedule.results.whatsapp.sending) {
+  // only: just these platforms ("stop posting on the Page"); drop: they leave this episode too, so nothing schedules them again
+  const list = PLATFORMS.filter((k) => k !== 'whatsapp' && p.platforms.includes(k) && (!only || only.includes(k))), l = slotLabel(p.slot), ac = new AbortController();
+  if (only && !list.length && !only.includes('whatsapp')) throw new ReelError(`This episode isn’t set to go on ${only.map((k) => TITLE[k]).join(' or ')}.`);
+  if (!dry && (!only || only.includes('whatsapp')) && e.schedule.results.whatsapp?.status === 'scheduled' && !e.schedule.results.whatsapp.sending) {
     patch(id, (x) => { delete x.schedule.results.whatsapp; });
     post(id, `**WhatsApp Status: taken off its timer.** HeyZubi won’t post this cut at ${l.label}.`);
   }
@@ -202,7 +204,14 @@ export function askUnschedule(id: string, dry = false): string {
         done: (k, r) => {
           if ('error' in r) { post(id, `**${TITLE[k]}: not taken off.** ${r.error}`, { error: true, images: r.shot ? [r.shot] : [] }); return; }
           post(id, `**${TITLE[k]}: ${r.status === 'removed' ? 'taken off' : r.status === 'absent' ? 'nothing there' : 'found, not removed'}.** ${r.note}`, { images: r.shot ? [r.shot] : [] });
-          if (!dry) patch(id, (x) => { delete x.schedule.results[k]; });
+          if (!dry) patch(id, (x) => {
+            delete x.schedule.results[k];
+            if (drop && x.pack) {
+              x.pack.platforms = x.pack.platforms.filter((q) => q !== k);
+              // what is left may all be scheduled already
+              if (x.pack.platforms.length && x.pack.platforms.every((q) => ['scheduled', 'live'].includes(x.schedule.results[q]?.status ?? ''))) x.stages.schedule.status = 'done';
+            }
+          });
         },
       });
     } catch (err) { post(id, err instanceof ReelError ? err.message : 'Something went wrong.', { error: true }); }

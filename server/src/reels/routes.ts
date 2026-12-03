@@ -286,7 +286,8 @@ socialApi.post('/episodes/:id/schedule', async (c) => {
 /** Takes this episode's scheduled posts off again (a corrected cut replaces them). dry: found and opened, nothing removed. */
 socialApi.post('/episodes/:id/unschedule', async (c) => {
   const e = mine(c), b = await body(c);
-  return c.json({ said: askUnschedule(e.id, b.dry === true), episode: full(getEpisode(e.id)!) });
+  const only = Array.isArray(b.platforms) ? b.platforms.filter((x: unknown) => PLATFORMS.includes(x as Platform)) as Platform[] : undefined;
+  return c.json({ said: askUnschedule(e.id, b.dry === true, only?.length ? only : undefined, b.drop === true), episode: full(getEpisode(e.id)!) });
 });
 socialApi.post('/episodes/:id/schedule/mark', async (c) => {
   const e = mine(c), b = await body(c);
