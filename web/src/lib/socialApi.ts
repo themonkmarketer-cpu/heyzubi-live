@@ -14,6 +14,8 @@ export interface Pack { instagram: string; facebook: string; commentInstagram: s
 export interface Script { title: string; trade: string; logline: string; aiEmployee: { name: string; icon: string; color: string; does: string[]; howItWorks: string }; honesty: string; tip: string; forward: string; unexpected: string; runningGag: string; tradePhysics: string; keywords: { primary: string; ownerSide: string; secondary: string[]; evidence: string[]; facebookTags: string[]; youtubeTitle: string }; location: string; parts: { light: string; audio: string; props: string; time: string; shots: Shot[] }[]; screens: Record<string, any>; caption: { line1: string; story: string }; question: string; altText: string }
 export interface Episode {
   autopilot?: { on: boolean; from: string; to: string; dry: boolean; startedAt: number; endedAt?: number; result?: string };
+  /** The posting slot the owner picked, before or after the captions exist. */
+  wantSlot?: string | null;
   id: string; num: number; title: string; createdAt: number; updatedAt: number; capUsd: number; auto: boolean; archived?: boolean; aiConfirmed?: 'yes' | 'later'; comments?: Comment[]; spent: number; running: StageId | null; blocked: Record<StageId, string>;
   stages: Record<StageId, StageState>; events: { id: number; at: number; stage: string | null; kind: string; text: string }[];
   ledger: { at: number; what: string; provider: string; model?: string; usd: number; estimate?: number; state: string }[];
@@ -96,6 +98,7 @@ export const socialApi = {
   edit: (id: string, b: Record<string, unknown>) => call<Ep>('PATCH', ep(id, '/edit'), b),
   cover: (id: string, t: number) => call<Ep>('POST', ep(id, '/cover'), { t }),
   pack: (id: string, b: Record<string, unknown>) => call<Ep>('PATCH', ep(id, '/pack'), b),
+  slot: (id: string, at: string) => call<Ep>('POST', ep(id, '/slot'), { at }),
   schedule: (id: string, b: Record<string, unknown>) => call<Ep>('POST', ep(id, '/schedule'), b),
   mark: (id: string, b: { platform: string; status: string; link?: string; note?: string }) => call<Ep>('POST', ep(id, '/schedule/mark'), b),
   posting: () => call<Posting>('GET', '/posting'),

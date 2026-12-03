@@ -76,6 +76,8 @@ export interface Episode {
   series?: string;
   /** Autopilot: inside this range of steps Zubi answers every question itself, and stops only at the end or at a blocker. */
   autopilot?: { on: boolean; from: string; to: string; dry: boolean; startedAt: number; endedAt?: number; result?: string; tries: Record<string, number>; scheduled?: boolean };
+  /** The posting slot the owner picked ("2026-12-05T05:30", IST), kept before the captions exist; the autopilot waits at the captions until there is one. */
+  wantSlot?: string | null;
   id: string; num: number; title: string; createdAt: number; updatedAt: number;
   capUsd: number; auto: boolean; archived?: boolean;
   stages: Record<StageId, StageState>;

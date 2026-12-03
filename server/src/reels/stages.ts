@@ -65,7 +65,16 @@ export async function start(id: string, stage: StageId, opts: Record<string, any
   tell(id, stage, 'started');
   void (async () => {
     let done = false;
-    try { done = await run(id, ctrl.signal, opts); }
+    try {
+      try { done = await run(id, ctrl.signal, opts); }
+      catch (err) {
+        // A new TopView key can be a new workspace, where the files sent by reference don't exist: they are uploaded there
+        // once from their local copies, then the step runs again (the render does this for itself, part by part).
+        if (stage === 'render' || ctrl.signal.aborted || !WORKSPACE.test(String((err as Error)?.message ?? err))) throw err;
+        await rehomeAssets(id, (t) => say(id, stage, t));
+        done = await run(id, ctrl.signal, opts);
+      }
+    }
     catch (err) {
       const m = err instanceof ReelError || err instanceof ProviderError ? err.message : `Something went wrong (${String((err as Error)?.message ?? err).slice(0, 160)}).`;
       if (!(err instanceof ReelError || err instanceof ProviderError)) console.warn('[reels]', stage, err);
@@ -588,7 +597,7 @@ async function runPackage(id: string, signal: AbortSignal): Promise<boolean> {
   const clean = (t: string) => t.replace(/\s*—\s*/g, ', ').trim();
   const lines = spoken(s);
   const places = [kw.primary, kw.ownerSide, ...kw.secondary].filter(Boolean).map((k) => { const n = k.toLowerCase(); const w: string[] = []; const sp = lines.filter((l) => l.line!.toLowerCase().replace(/-/g, ' ').includes(n)); if (sp.length) w.push(`spoken ${sp.length}×`); if (JSON.stringify(s.screens).toLowerCase().includes(n)) w.push('on a screen'); if (base.toLowerCase().includes(n)) w.push('caption'); if (tags.some((t) => t.toLowerCase() === n)) w.push('Facebook tag'); if (kw.youtubeTitle.toLowerCase().includes(n)) w.push('YouTube title'); w.push('YouTube description and tags'); return `${k}: ${w.join(', ')}`; });
-  const free = slots(ownerOf(id)!, 14, id).find((x) => !x.taken);
+  const open = slots(ownerOf(id)!, 14, id), free = (e.wantSlot ? open.find((x) => x.at === e.wantSlot && !x.taken) : undefined) ?? open.find((x) => !x.taken);
   const list = (x: string[]) => { const u = [...new Set(x.filter(Boolean))]; return u.length > 1 ? `${u.slice(0, -1).join(', ')} and ${u[u.length - 1]}` : u[0] ?? s.trade; };
   const told = s.caption.story.match(/[^.!?]+[.!?]+/g) ?? [s.caption.story], i = told.findIndex((x) => new RegExp(F.turn).test(x)), before = told.slice(0, i < 0 ? 1 : i).map((x) => x.trim());
   const pack: Episode['pack'] = {

@@ -160,7 +160,7 @@ export function slotLabel(at: string): { label: string; us: string } {
 export function slots(userId: string, days = 10, exceptId?: string): Slot[] {
   const taken = new Map<string, string>();
   if (seriesReady()) for (const h of series().history) if (h.slot) taken.set(h.slot, `Ep ${h.num}`);
-  for (const e of listEpisodes(userId)) if (e.id !== exceptId && e.pack?.slot && !e.archived) taken.set(e.pack.slot, `Ep ${e.num}`);
+  for (const e of listEpisodes(userId)) { const at = e.pack?.slot ?? e.wantSlot; if (e.id !== exceptId && at && !e.archived) taken.set(at, `Ep ${e.num}`); }
   for (const [at, why] of Object.entries(readJson<Record<string, string>>(path.join(socialDir(), 'blocked-slots.json'), {}))) taken.set(at, why);
   const out: Slot[] = [];
   const today = new Date(Date.now() + IST);

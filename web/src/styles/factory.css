@@ -82,3 +82,11 @@
 .fx__autopop { width: 320px; padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; } .fx__autopop p { margin: 0; color: var(--color-text-secondary); font-size: 12.5px; line-height: 1.45; } .fx__autopop small { color: var(--color-text-tertiary); font-size: 12px; }
 .fx__autorow { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .fx__autorow label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--color-text-secondary); }
 .fx__autodry { display: flex; gap: 6px; align-items: center; font-size: 12.5px; }
+/* The posting slot picker on the Schedule tab. */
+.fx__slot header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; } .fx__slot header small { font-size: 12px; color: var(--color-text-tertiary); }
+.fx__slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; margin-top: 10px; }
+.fx__slots button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--color-border-tertiary); background: var(--color-bg-elevated); text-align: left; color: var(--color-text-primary); }
+.fx__slots button small { font-size: 12px; color: var(--color-text-tertiary); } .fx__slots button:hover:not(:disabled) { background: var(--color-bg-hover); } .fx__slots button:disabled { opacity: .5; }
+.fx__slots button.is-on { border-color: var(--color-primary); box-shadow: inset 0 0 0 1px var(--color-primary); }
+.fx__slotday { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12.5px; color: var(--color-text-tertiary); } .fx__slotday select { max-width: 100%; min-width: 0; flex: 1; }
+.fx__fine.is-bad { color: var(--color-danger-text); }

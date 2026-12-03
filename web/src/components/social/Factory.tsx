@@ -144,7 +144,7 @@ export function FactoryPage({ id, onBack, onKeys }: { id: string; onBack: () => 
           {/* While this step works: a scene of its own work (StageWait); what the step has made already stays below it. */}
           {run && cur.stages.includes(ep.running!) && <StageWait key={`${cur.id}-${ep.running}`} ep={ep} tab={cur.id} progress={run.progress ?? 'Working'} since={run.startedAt} />}
           {cur.stages.some((k) => ep.stages[k].status === 'failed') && <div className="social__note is-bad"><AlertTriangle size={15} aria-hidden /><span>{cur.stages.map((k) => ep.stages[k].error).filter(Boolean).join(' ')}</span></div>}
-          {!(run && cur.stages.includes(ep.running!) && !hasWork(ep, cur.id)) && <V ep={ep} slots={slots} pick={g.ask && g.picks ? pick : null} onPick={g.ask && g.picks ? setPick : undefined} />}
+          {!(run && cur.stages.includes(ep.running!) && !hasWork(ep, cur.id)) && <V ep={ep} slots={slots} pick={g.ask && g.picks ? pick : null} onPick={g.ask && g.picks ? setPick : undefined} reload={load} />}
         </main>
         {open && <ZubiPanel id={id} ep={ep} chat={chat} setChat={setChat} loadErr={chatErr} onChange={load} onShut={() => { setOpen(false); lsSet('zubiPanel', 'shut'); }} />}
       </div>
@@ -191,7 +191,7 @@ function gateOf(ep: Episode, tab: TabId, asks: Ask[], pick: number | null): Gate
 }
 
 // ---------- shared ----------
-interface VP { ep: Episode; slots: Slot[]; pick?: number | null; onPick?: (n: number) => void }
+interface VP { ep: Episode; slots: Slot[]; pick?: number | null; onPick?: (n: number) => void; reload?: () => void }
 const Empty = ({ t }: { t: string }) => <div className="social__empty"><b>{t}</b></div>;
 function Checks({ list, title }: { list: Check[]; title: string }) {
   const [all, setAll] = useState(false);
@@ -342,11 +342,39 @@ function CoverTab({ ep, pick, onPick }: VP) {
 // ---------- 8 schedule ----------
 const PLAT: Record<string, string> = { instagram: 'Instagram', facebook: 'Facebook Page', youtube: 'YouTube Shorts', whatsapp: 'WhatsApp Status' };
 const FILES: [string, string][] = [['reel-v1.mp4', 'The reel'], ['cover.jpg', 'Cover'], ['caption-us-ig.txt', 'Instagram caption'], ['caption-us-fb.txt', 'Facebook caption'], ['youtube.txt', 'YouTube texts'], ['comment-ig.txt', 'Instagram comment'], ['comment-fb.txt', 'Facebook comment'], ['comment-youtube.txt', 'YouTube comment'], ['whatsapp-status.mp4', 'WhatsApp copy'], ['caption-whatsapp.txt', 'WhatsApp line'], ['alt-text.txt', 'Alt text'], ['keywords.json', 'Keywords']];
-function ScheduleTab({ ep, slots }: VP) {
+/** "05:30" → "5:30 am". */
+const clock = (t: string) => { const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`; };
+/** The posting slot, picked by the owner at any step before it is scheduled: Slot 1 or Slot 2 of the day, then the day. */
+function SlotPick({ ep, slots, reload }: VP) {
+  const chosen = ep.pack?.slot ?? ep.wantSlot ?? null;
+  const locked = ep.running === 'schedule' || Object.values(ep.schedule.results).some((r) => ['asked', 'scheduled', 'live'].includes(r.status));
+  const times = useMemo(() => [...new Set(slots.map((s) => s.at.slice(11)))].sort(), [slots]);
+  const [time, setTime] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const t = time ?? chosen?.slice(11) ?? null, cur = slots.find((s) => s.at === chosen);
+  const free = (x: string) => slots.filter((s) => s.at.slice(11) === x && !s.taken);
+  const put = (at: string) => { setBusy(true); setErr(null); socialApi.slot(ep.id, at).then(() => { setTime(null); reload?.(); }).catch((e) => setErr((e as Error).message)).finally(() => setBusy(false)); };
+  const waits = !chosen && ep.autopilot?.on && ep.autopilot.to === 'schedule' && !ep.autopilot.dry;
+  return <section className="fx__card fx__slot">
+    <header><h3>Posting slot</h3><small>{chosen ? `${cur?.label ?? `${chosen.replace('T', ' ')} IST`}${cur ? ` · ${cur.us}` : ''}` : waits ? 'Not picked yet: the autopilot waits for it at the captions' : 'Not picked yet'}</small></header>
+    {locked ? <p className="fx__fine">It is scheduled for this slot. Unschedule it first to pick another.</p> : <>
+      <div className="fx__slots" role="radiogroup" aria-label="Posting slot">{times.map((x, i) => { const f = free(x)[0], on = t === x; return (
+        <button key={x} type="button" role="radio" aria-checked={on} className={on ? 'is-on' : ''} disabled={busy || !f} onClick={() => { setTime(x); if (f && chosen?.slice(11) !== x) put(f.at); }}>
+          <b>Slot {i + 1}: {clock(x)} IST</b><small>{f ? `Next free: ${f.label.replace(/,? \d\d:\d\d IST$/, '')}` : 'No free day soon'}</small>
+        </button>); })}</div>
+      {t && free(t).length > 0 && <label className="fx__slotday"><span>Day</span><select className="text-input" value={chosen?.slice(11) === t ? chosen : ''} disabled={busy} onChange={(e) => put(e.target.value)}><option value="" disabled>Pick a day</option>{free(t).map((s) => <option key={s.at} value={s.at}>{s.label} ({s.us})</option>)}</select></label>}
+      {err && <p className="fx__fine is-bad">{err}</p>}
+    </>}
+  </section>;
+}
+function ScheduleTab({ ep, slots, reload }: VP) {
   const p = ep.pack;
-  if (!p?.folder || ep.stages.package.status !== 'done') return <Empty t="The schedule comes after the captions" />;
+  const pickCard = <SlotPick ep={ep} slots={slots} reload={reload} />;
+  if (!p?.folder || ep.stages.package.status !== 'done') return <>{pickCard}<Empty t="The schedule comes after the captions" /></>;
   const slot = slots.find((x) => x.at === p.slot);
   return <>
+    {pickCard}
     <div className="fx__card is-row"><div><h3>{slot?.label ?? `${p.slot?.replace('T', ' ')} IST`}</h3><small>{slot?.us ?? ''}</small></div><div><h3>{ep.schedule.method === 'heyzubi' ? 'HeyZubi schedules it' : ep.schedule.method === 'zubi' ? 'Zubi schedules it' : ep.schedule.method === 'self' ? 'You schedule it' : 'Nothing is scheduled yet'}</h3><small>{ep.schedule.askedAt ? `Asked ${when(ep.schedule.askedAt)}` : ''}</small></div></div>
     <div className="fx__grid is-4">{p.platforms.map((k) => { const r = ep.schedule.results[k], s: S = !r ? 'todo' : r.status === 'failed' ? 'failed' : r.status === 'asked' || (r.status === 'scheduled' && !!r.due) ? 'running' : 'done'; return <article key={k} className="fx__card"><header><h3>{PLAT[k]}</h3></header><span className={`fx__chip is-${s}`}>{s === 'running' && <Loader2 size={11} className="spin" aria-hidden />}{r ? (k === 'whatsapp' && r.status === 'scheduled' ? 'Posts at its time' : k === 'whatsapp' && r.status === 'live' ? 'Posted' : ({ asked: 'Being scheduled', scheduled: 'Scheduled', live: 'Live', failed: 'Not done' } as Record<string, string>)[r.status]) : 'Not scheduled'}</span>{r?.link && <p><a href={r.link} target="_blank" rel="noreferrer">Open</a></p>}{r?.note && <p className="fx__fine">{r.note}</p>}</article>; })}</div>
     <div className="fx__grid is-2"><article className="fx__card is-video"><div className="fx__vid">{ep.edit.final && <video controls preload="none" playsInline poster={ep.cover.picked ? epFileUrl(ep.id, ep.cover.picked) : undefined} src={epFileUrl(ep.id, ep.edit.final)} />}</div><div className="fx__side"><h3>The reel</h3><p className="fx__pre">{p.instagram}</p></div></article>

@@ -16,7 +16,7 @@ import { env } from '../env.js';
 import { packChecks } from './checks.js';
 import { accounts, browserOpen, closeBrowser, ensureTopviewFunds, openForSignIn, openUrlForSignIn, PLATFORMS, postingBusy, setAccounts, signedIn, type Platform } from './poster.js';
 import { genPrefs, GENS, hfLogin, hfStatus, kieCheck, setGenPrefs, tvCheck, ProviderError, type Gen } from './providers.js';
-import { chat, decide, editShot, send, startAutopilot, stopAutopilot, stopChat, tidyLooks } from './agent.js';
+import { autoResume, chat, decide, editShot, send, startAutopilot, stopAutopilot, stopChat, tidyLooks } from './agent.js';
 import { partFile } from './edit.js';
 import { grab } from './media.js';
 import { askSchedule, askUnschedule, EPISODE_CAP, markSchedule } from './flow.js';
@@ -268,10 +268,22 @@ socialApi.patch('/episodes/:id/pack', async (c) => {
     if (Array.isArray(b.facebookTags)) p.facebookTags = b.facebookTags.map((t: unknown) => STR(t, 60).trim()).filter(Boolean).slice(0, 10);
     if (Array.isArray(b.youtubeTags)) p.youtubeTags = b.youtubeTags.map((t: unknown) => STR(t, 60).trim()).filter(Boolean).slice(0, 20);
     if (Array.isArray(b.platforms)) p.platforms = b.platforms.filter((t: unknown) => ['instagram', 'facebook', 'youtube', 'whatsapp'].includes(String(t)));
-    if (b.slot !== undefined) { const s = slots(c.get('user').id, 20, x.id).find((q) => q.at === b.slot); if (!s || s.taken) throw new ReelError('That slot is taken or past.'); p.slot = String(b.slot); }
+    if (b.slot !== undefined) { const s = slots(c.get('user').id, 20, x.id).find((q) => q.at === b.slot); if (!s || s.taken) throw new ReelError('That slot is taken or past.'); p.slot = String(b.slot); x.wantSlot = p.slot; }
     p.checks = packChecks(x, series());
   });
   return c.json({ episode: full(getEpisode(e.id)!) });
+});
+
+/** The owner picks the posting slot (a series time on a free day), any time before the episode is scheduled. */
+socialApi.post('/episodes/:id/slot', async (c) => {
+  const e = mine(c), at = String((await body(c)).at ?? '');
+  if (isRunning(e.id) === 'schedule' || Object.values(e.schedule.results).some((r) => ['asked', 'scheduled', 'live'].includes(r.status))) throw new ReelError('It is being scheduled or is scheduled already. Take it off first (unschedule), then pick another slot.');
+  const s = slots(c.get('user').id, 20, e.id).find((q) => q.at === at);
+  if (!s || s.taken) throw new ReelError('That slot is taken or past.');
+  patch(e.id, (x) => { x.wantSlot = at; if (x.pack) { x.pack.slot = at; x.pack.checks = packChecks(x, series()); } });
+  log(e.id, 'schedule', 'info', `Slot picked: ${s.label}`);
+  autoResume(e.id);
+  return c.json({ episode: full(getEpisode(e.id)!), slots: slots(c.get('user').id, 12, e.id) });
 });
 
 /** The owner asks Zubi to schedule it, with everything that will be posted shown to them first (confirm: true). */

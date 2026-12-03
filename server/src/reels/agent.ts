@@ -305,7 +305,7 @@ async function act(id: string, a: any): Promise<Out> {
         const p = q.pack!;
         for (const k of ['instagram', 'facebook', 'commentInstagram', 'commentFacebook', 'whatsapp', 'youtubeComment', 'altText', 'youtubeTitle', 'youtubeDescription'] as const) if (t[k] !== undefined) (p as any)[k] = S(t[k], 2200);
         for (const k of ['facebookTags', 'youtubeTags'] as const) if (Array.isArray(t[k])) p[k] = t[k].map((x: unknown) => S(x, 60).trim()).filter(Boolean).slice(0, k === 'facebookTags' ? 10 : 20);
-        if (t.slot !== undefined) { const s = slots(ownerOf(id)!, 20, id).find((x) => x.at === t.slot); if (!s || s.taken) throw new ReelError('That slot is taken or past.'); p.slot = s.at; }
+        if (t.slot !== undefined) { const s = slots(ownerOf(id)!, 20, id).find((x) => x.at === t.slot); if (!s || s.taken) throw new ReelError('That slot is taken or past.'); p.slot = s.at; q.wantSlot = s.at; }
         p.checks = packChecks(q, series());
       });
       return { text: 'Changed.', did: 'Changed the captions' };
@@ -638,6 +638,11 @@ async function autoStep(id: string, stage: StageId, what: 'needs' | 'failed') {
       void watchSchedule(id, false);
       return;
     }
+    // The posting slot is the owner's too: the autopilot waits at the captions until one is picked (and still free).
+    if (kind === 'captions' && !ap.dry && (!e.wantSlot || e.pack?.slot !== e.wantSlot)) {
+      autoSay(id, `the captions are ready, and I wait for the posting slot${e.wantSlot ? ` (${e.wantSlot.replace('T', ' ')} IST is taken or past now)` : ''}. Pick ${slotNames()} on the Schedule tab and I carry on to ${AUTO_NAME[ap.to as AutoTab]}.`, { step: true });
+      return;
+    }
     const o: { pick?: number; ai?: 'yes' | 'later'; words: string } = { words: 'Autopilot' };
     if (kind === 'story') { const p = await pickStory(e); o.pick = p.pick; autoSay(id, `picked story ${p.pick}, “${e.story.options[p.pick - 1]?.title}”. ${p.why}`, { step: true }); }
     if (kind === 'cover') { const p = await pickCover(e); o.pick = p.pick; autoSay(id, `picked cover ${p.pick}. ${p.why}`, { step: true }); }
@@ -645,7 +650,7 @@ async function autoStep(id: string, stage: StageId, what: 'needs' | 'failed') {
     // The final cut is always the owner's: the autopilot stops here, stays on, and carries on from the cover once it's approved.
     if (kind === 'cut') {
       const no = musts(e.edit.checks);
-      autoSay(id, `the final cut v${e.edit.version} is ready, and I stop here for your approval. Watch it on the Render tab${no.length ? `. Not met: ${no.map((c) => `${c.label}${c.detail ? ` (${c.detail})` : ''}`).join('; ')}` : ''}. Approve it and I carry on by myself from the cover to ${AUTO_NAME[ap.to as AutoTab]}; or tell me what to change.`, { step: true });
+      autoSay(id, `the final cut v${e.edit.version} is ready, and I stop here for your approval. Watch it on the Render tab${no.length ? `. Not met: ${no.map((c) => `${c.label}${c.detail ? ` (${c.detail})` : ''}`).join('; ')}` : ''}. Approve it and I carry on by myself from the cover to ${AUTO_NAME[ap.to as AutoTab]}${ap.to === 'schedule' && !ap.dry && !e.wantSlot ? `; pick ${slotNames()} on the Schedule tab too, or I wait for it at the captions` : ''}; or tell me what to change.`, { step: true });
       return;
     }
     const said = await settleAsk(id, g, o);
@@ -653,6 +658,13 @@ async function autoStep(id: string, stage: StageId, what: 'needs' | 'failed') {
   } catch (err) {
     autoEnd(id, `stopped. ${(err as Error).message}`, true);
   } finally { autoBusy.delete(id); }
+}
+/** "Slot 1 (05:30 IST) or Slot 2 (22:30 IST)": the series' posting times, in the order of the day. */
+const slotNames = () => (series().slots ?? []).map((s) => s.time).sort().map((t, i) => `Slot ${i + 1} (${t} IST)`).join(' or ') || 'a slot';
+/** The owner picked a slot: if the autopilot waits at the captions for one, it carries on. */
+export function autoResume(id: string): void {
+  const e = getEpisode(id);
+  if (e?.autopilot?.on && e.stages.package.status === 'needs_you') void autoStep(id, 'package', 'needs');
 }
 /** After the schedule step: done once every platform is through (a failure comes back as a question, and is tried once more). */
 async function watchSchedule(id: string, dry: boolean) {
