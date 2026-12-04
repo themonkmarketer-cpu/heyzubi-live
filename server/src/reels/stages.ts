@@ -294,7 +294,8 @@ export const partRefs = (e: Episode, part: number): PartRefs => { const d = e.st
 
 /** The asset behind a part's (or a shot's) reference video, when it is there already; the price is the same with the closer's. */
 const videoNow = (e: Episode, part: number, shot?: number) => (videoKey(e.script!, e.cast, part, shot) !== formula().roles.closer && e.render.lead?.v === e.render.parts[1].picked && e.render.lead ? e.render.lead.asset : series().refVideoAsset);
-/** The lead's clip, cut from the finished Part 2: shots where the lead speaks, alone if possible, two to four seconds. */
+/** The lead's clip, cut from the finished Part 2: shots where the lead speaks, alone if possible, two to four seconds.
+ * Written at a steady 30 fps: glued pieces of a 24 fps part can average just under 24, which TopView refuses. */
 async function leadClip(id: string, stage: StageId, signal: AbortSignal): Promise<string> {
   const e = getEpisode(id)!, s = e.script!, v = e.render.parts[1].picked, ver = e.render.parts[1].versions.find((x) => x.v === v);
   if (v === null || !ver?.file) throw new ReelError('Part 2 comes first: the reference video for Part 1 is cut from it.');
@@ -312,7 +313,7 @@ async function leadClip(id: string, stage: StageId, signal: AbortSignal): Promis
   let sec = 0;
   for (const q of pool) { if (sec >= 2.4 || take.length === 3) break; const [a, b] = span(q.i), end = Math.min(b, a + 4 - sec); take.push([a, end]); sec += end - a; }
   for (let i = 0; sec < 2.4; i++) { take.push(take[i]); sec += take[i][1] - take[i][0]; }
-  await ffmpeg(['-i', file, '-filter_complex', `${take.map(([a, b], i) => `[0:v]trim=${a.toFixed(3)}:${b.toFixed(3)},setpts=PTS-STARTPTS[v${i}];[0:a]atrim=${a.toFixed(3)}:${b.toFixed(3)},asetpts=PTS-STARTPTS[a${i}]`).join(';')};${take.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${take.length}:v=1:a=1[v][a]`, '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-crf', '14', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', epFile(e, rel)], { signal });
+  await ffmpeg(['-i', file, '-filter_complex', `${take.map(([a, b], i) => `[0:v]trim=${a.toFixed(3)}:${b.toFixed(3)},setpts=PTS-STARTPTS[v${i}];[0:a]atrim=${a.toFixed(3)}:${b.toFixed(3)},asetpts=PTS-STARTPTS[a${i}]`).join(';')};${take.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${take.length}:v=1:a=1[vc][a];[vc]fps=30[v]`, '-map', '[v]', '-map', '[a]', '-fps_mode', 'cfr', '-c:v', 'libx264', '-crf', '14', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', epFile(e, rel)], { signal });
   // Whoever is in this clip plays the lead in Part 1, so it is looked at before Part 1 is paid for.
   let doubt = '';
   const pic = who?.image ? (who.kind === 'series' ? path.join(seriesDir(), who.image) : epFile(e, who.image)) : '';
