@@ -77,6 +77,8 @@ export interface Script {
   kind?: EpisodeKind; format?: string;
   /** One keyframe still per scene (series with a keyframes stage). */
   scenes?: Scene[];
+  /** The edit's graphics (series.json edit "bohratoons"): times are seconds into the named shot. */
+  graphics?: { hook?: string[]; counter?: { n: number; word?: string; doneWord?: string; part: number; shot: number; at: number } | null; popups?: { screen: string; part: number; shot: number; in: number; out: number }[]; details?: { screen: string; part: number; shot: number; at: number } | null; end?: string };
 }
 export type VoiceEngine = 'elevenlabs' | 'sarvam';
 /** A keyframe: where everyone is, the set state, what is happening; the shots that use it say scene: id. */

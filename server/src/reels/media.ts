@@ -34,8 +34,10 @@ function run(cmd: string, args: string[], o: RunOpts = {}): Promise<{ out: strin
   });
 }
 export const ffmpeg = (args: string[], o: RunOpts = {}) => oneAtATime(() => run('ffmpeg', ['-hide_banner', '-y', ...args], o));
-export async function py<T>(cmd: string, args: Record<string, unknown>, o: RunOpts = {}): Promise<T> {
-  const { out } = await oneAtATime(() => run(PY(), [SCRIPT, cmd, JSON.stringify(args)], { ...o, env: { HF_HOME: HF(), HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', PYTHONDONTWRITEBYTECODE: '1', OMP_NUM_THREADS: '6' }, onLine: (l) => { if (l.startsWith('@') && !l.startsWith('@@')) o.onLine?.(l.slice(1).trim()); } }));
+/** Another worker beside reels.py in server/box (bohra.py: the Bohratoons edit template). */
+export const boxScript = (name: string) => path.join(path.dirname(SCRIPT), name);
+export async function py<T>(cmd: string, args: Record<string, unknown>, o: RunOpts = {}, script = SCRIPT): Promise<T> {
+  const { out } = await oneAtATime(() => run(PY(), [script, cmd, JSON.stringify(args)], { ...o, env: { HF_HOME: HF(), HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', PYTHONDONTWRITEBYTECODE: '1', OMP_NUM_THREADS: '6' }, onLine: (l) => { if (l.startsWith('@') && !l.startsWith('@@')) o.onLine?.(l.slice(1).trim()); } }));
   const i = out.lastIndexOf('@@JSON ');
   if (i < 0) throw new ReelError('The media worker gave no answer.');
   return JSON.parse(out.slice(i + 7)) as T;

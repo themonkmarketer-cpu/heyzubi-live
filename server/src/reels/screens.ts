@@ -62,7 +62,32 @@ export function screenHtml(id: string, s: Script): string {
   const d = s.screens[id] ?? {};
   return id === 's1' ? lock(d) : id === 's2' ? dashboard(d, s) : id === 's3' ? list(d, s) : id === 's4' ? telegram(d, s, 2700) : text(d, s, 2260);
 }
+// ---------- a series' own screen set (Bohratoons): a chat on a phone, a card on a laptop, a pop-up card ----------
+// Chosen by the screen's own "kind" in the script; the words are the episode's, escaped like the rest.
+const OWN: Record<string, { title: string; w: number; h: number }> = { phone: { title: 'Phone: the chat', w: 1179, h: 2556 }, laptop: { title: 'Laptop: the card', w: 1600, h: 1000 }, card: { title: 'Pop-up card', w: 1176, h: 720 } };
+const ownPhone = (d: any) => page('phone', `body{width:1179px;height:2556px;overflow:hidden;font-family:${FONT};background:#efe7de;color:#111}.top{background:#075e54;color:#fff;padding:150px 50px 40px;display:flex;align-items:center;gap:30px}.av{width:120px;height:120px;border-radius:50%;background:#25d366;display:grid;place-items:center;font-size:64px;font-weight:800}.ttl{font-size:60px;font-weight:800}.sub{font-size:38px;opacity:.85}.chat{padding:40px 36px;display:flex;flex-direction:column;gap:28px}.in,.out{max-width:880px;border-radius:36px;padding:34px 42px;font-size:${fit((d.messages ?? []).map((m: any) => m.text), [[20, 72], [40, 60]], 50)}px;line-height:1.3;box-shadow:0 2px 2px rgba(0,0,0,.12)}.in{align-self:flex-start;background:#fff}.out{align-self:flex-end;background:#d9fdd3}.row{background:#fff;border-radius:30px;padding:26px 36px;font-size:48px;font-weight:700;margin:0 36px 20px}`,
+  `<div class="top"><div class="av">${e(String(d.title ?? 'W')[0], 2)}</div><div><div class="ttl">${e(d.title, 28)}</div><div class="sub">${e(d.subtitle ?? 'online', 24)}</div></div></div><div class="chat">${(d.messages ?? []).slice(0, 6).map((m: any) => `<div class="${m.side === 'out' ? 'out' : 'in'}">${e(m.text, 120)}</div>`).join('')}</div>${(d.rows ?? []).slice(0, 4).map((r: unknown) => `<div class="row">${e(r, 40)}</div>`).join('')}`);
+const ownCard = (d: any, w: number, h: number, big: boolean) => page('card', `body{width:${w}px;height:${h}px;overflow:hidden;font-family:${FONT};background:#fffaf0;color:#1d1a16;padding:${big ? '70px 80px' : '50px 60px'}}h1{font-size:${big ? fit([d.title], [[24, 76]], 60) : fit([d.title], [[20, 72]], 58)}px;font-weight:900;margin-bottom:${big ? 40 : 28}px;display:flex;align-items:center;gap:24px}h1 span{background:#ffd614;border-radius:18px;padding:6px 22px}.row{display:flex;gap:26px;align-items:center;font-size:${big ? 48 : 52}px;font-weight:700;padding:${big ? 22 : 16}px 0;border-bottom:3px solid #f0e6d2}.row:last-child{border-bottom:none}.ok{color:#0b8a6a;font-size:${big ? 52 : 56}px}`,
+  `<h1>${d.icon ? `<span>${e(d.icon, 4)}</span>` : ''}${e(d.title, 40)}</h1>${(d.rows ?? []).slice(0, 5).map((r: unknown) => `<div class="row"><span class="ok">✔</span>${e(r, 46)}</div>`).join('')}`);
+export function ownScreenHtml(d: any): string {
+  return d?.kind === 'phone' ? ownPhone(d) : d?.kind === 'laptop' ? ownCard(d, 1600, 1000, true) : ownCard(d, 1176, 720, false);
+}
+async function buildOwnScreens(ep: Episode, onProgress: (t: string) => void): Promise<Episode['screens']> {
+  const out: Episode['screens'] = [];
+  for (const [id, d] of Object.entries<any>(ep.script!.screens ?? {})) {
+    const k = OWN[d?.kind] ?? OWN.card;
+    onProgress(`Drawing ${String(d?.title ?? k.title).toLowerCase().slice(0, 40)}`);
+    const html = ensureDir(epFile(ep, `screens/${id}.html`)), png = epFile(ep, `screens/${id}.png`);
+    fs.writeFileSync(html, ownScreenHtml(d));
+    await shoot(html, png, k.w, k.h);
+    out.push({ id, kind: String(d?.kind ?? 'card'), title: String(d?.title ?? k.title).slice(0, 60), html: path.posix.join('screens', `${id}.html`), png: path.posix.join('screens', `${id}.png`) });
+  }
+  return out;
+}
+
 export async function buildScreens(ep: Episode, onProgress: (t: string) => void): Promise<Episode['screens']> {
+  // a series' own screens say their kind (phone, laptop, card); Leo's are the five fixed designs s1..s5 (s5's kind is text or email)
+  if (Object.values<any>(ep.script?.screens ?? {}).some((d) => d && typeof d.kind === 'string' && OWN[d.kind])) return buildOwnScreens(ep, onProgress);
   const s = ep.script!, out: Episode['screens'] = [];
   for (const [id, k] of Object.entries(SCREEN_KINDS)) {
     if (!s.screens[id]) continue;

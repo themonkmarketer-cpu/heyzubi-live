@@ -15,6 +15,7 @@ import { allEpisodes, ensureDir, epDir, epFile, formula, inSeries, seriesEpisode
 import { stagesOf, type CastMember, type Episode, type PartReview, type Probe, type RenderVersion, type Script, type Shot, type StageId, type StoryOption } from './types.js';
 import { askJson, autocomplete } from './writer.js';
 import { audience, gated, hasPlatformRule, partsConf, isEnglish, platformsFor, pronunciationText, searchLocale } from './profile.js';
+import { buildOwnEdit } from './own-edit.js';
 import { drawKeyframes, lipsync, ownQuote, ownStoryboard, partSeconds, refreshPart } from './own-render.js';
 import { ownWay, recordLines, recordsLines, retime, scriptChecks as ownScriptChecks, scriptShape as ownScriptShape, seriesMember, tidyScript } from './own.js';
 import { ensureTopviewFunds } from './poster.js';
@@ -748,6 +749,8 @@ export function changeCut(id: string, b: Record<string, any>) {
     if (Array.isArray(b.trims)) o.trims = b.trims.map((d: any) => ({ part: Number(d.part) === 2 ? 2 : 1, shot: Number(d.shot), in: num(d.in, 0, 6, 0), out: num(d.out, 0, 6, 0) })).filter((d: any) => d.shot > 0 && (d.in > 0.01 || d.out > 0.01)).slice(0, 24);
     if (Array.isArray(b.captionFixes)) o.captionFixes = b.captionFixes.filter((f: any) => Array.isArray(f) && f[0]).map((f: any) => [STR(f[0], 40), STR(f[1], 40)] as [string, string]).slice(0, 60);
     if (b.screenOn && typeof b.screenOn === 'object') o.screenOn = Object.fromEntries(Object.entries<any>(b.screenOn).filter(([k, v]) => /^[12]-\d{1,2}$/.test(k) && /^(s[1-5](:\d{1,4}-\d{1,4})?)?$/.test(String(v))).slice(0, 24).map(([k, v]) => [k, String(v)]));
+    // where a series keys its screens (own-edit.ts): the region, the key mode, edge-on laptop order, frames to bridge
+    if (b.keys && typeof b.keys === 'object') (o as { keys?: Record<string, unknown> }).keys = Object.fromEntries(Object.entries<any>(b.keys).filter(([k]) => /^\d-\d{1,2}$/.test(k)).slice(0, 30).map(([k, v]) => [k, { ...(Array.isArray(v?.roi) && v.roi.length === 4 ? { roi: v.roi.map((n: unknown, i: number) => Math.round(num(n, 0, i % 2 ? 1920 : 1080, 0))) } : {}), ...(['pale', 'cyan', 'cool', 'teal'].includes(v?.mode) ? { mode: v.mode } : {}), ...(v?.strip !== undefined ? { strip: !!v.strip } : {}), ...(v?.fill !== undefined ? { fill: Math.round(num(v.fill, 0, 12, 0)) } : {}) }]));
     if (b.screens && typeof b.screens === 'object') for (const [k, v] of Object.entries<any>(b.screens)) if (/^s[1-5]$/.test(k)) o.screens[k] = { on: v.on !== false, ...(v.f0 !== undefined && v.f0 !== '' ? { f0: Math.max(0, Math.round(Number(v.f0))) } : {}), ...(v.f1 !== undefined && v.f1 !== '' ? { f1: Math.max(1, Math.round(Number(v.f1))) } : {}), ...(v.motion === 'static' || v.motion === 'track' ? { motion: v.motion } : {}) };
   });
   if (JSON.stringify(now.edit.options) !== JSON.stringify(was) && now.edit.final) patch(id, (x) => { if (['done', 'needs_you'].includes(x.stages.edit.status)) { x.stages.edit.status = 'stale'; delete x.stages.edit.approvedAt; delete x.stages.edit.approval; } cascade(x, 'edit'); });
@@ -816,7 +819,8 @@ async function runReview(id: string, signal: AbortSignal): Promise<boolean> {
 
 async function runEdit(id: string, signal: AbortSignal): Promise<boolean> {
   const e = getEpisode(id)!;
-  const r = await (studioReady() ? buildStudioEdit : buildEdit)(e, { signal, say: (t) => say(id, 'edit', t) });
+  // a series with its own edit template (series.json edit, e.g. "bohratoons"); Leo's cut is made as it always was
+  const r = await (series().edit === 'bohratoons' ? buildOwnEdit : studioReady() ? buildStudioEdit : buildEdit)(e, { signal, say: (t) => say(id, 'edit', t) });
   patch(id, (x) => { Object.assign(x.edit, r); x.cover = { candidates: [], picked: null }; });
   return false;
 }
