@@ -15,9 +15,10 @@ async function ask(instructions: string, content: any[], minutes: number, signal
   const ctrl = AbortSignal.any([AbortSignal.timeout(minutes * 60_000), ...(signal ? [signal] : [])]);
   let res: Response | null = null;
   // What the owner says goes in the team member's one session; work nobody talks in gets a hidden one that is deleted.
-  // A series other than Leo's talks in a session of its own, titled with the series' name ("bohratoons |
-  // reelsfactory-heyzubi"); Leo's stays in the team member's own session (hermes-heyzubi), as it always has.
-  const sid = currentSeries(), room = talk && sid !== DEFAULT_SERIES ? namedRoom(`series-${sid}`, shows().find((s) => s.id === sid)?.name ?? sid) : undefined;
+  // Each series talks in a Hermes session of its own, titled with its name in the Series list (Murtaza, 6 Dec 2026:
+  // Bohratoons in "bohratoons | reelsfactory-heyzubi", Leo in "murtazabuildsai | reelsfactory-heyzubi"), no longer in
+  // the team member's own session (hermes-heyzubi).
+  const sid = currentSeries() || DEFAULT_SERIES, room = talk ? namedRoom(`series-${sid}`, shows().find((s) => s.id === sid)?.name ?? sid) : undefined;
   const chat = talk ? chatHeaders(botId, engine, room) : {}, inChat = Object.keys(chat).length > 0;
   try {
     res = await fetch(`${engine.url}/v1/responses`, {
