@@ -120,7 +120,7 @@ function Body({ ep, s }: { ep: Episode; s: StageId }) {
     case 'render': return r.render ? <section className="fx__card">
       {r.render.preview && /\.mp4$/i.test(r.render.preview) && <video className="sc__video" src={epFileUrl(ep.id, r.render.preview)} controls preload="metadata" />}
       <table className="sc__kv"><tbody><Row k="Final" v={fileLink(ep, r.render.final)} /><Row k="Preview" v={fileLink(ep, r.render.preview)} /><Row k="Contact sheet" v={fileLink(ep, r.render.contactSheet)} /><Row k="Rounds of notes" v={r.render.rounds?.length ? r.render.rounds.map((x) => `${when(x.at)} → ${x.to}: ${x.notes}`).join(' | ') : ''} /></tbody></table></section> : null;
-    case 'covers': return r.covers ? <div className="sc__covers">{(['youtube', 'facebook'] as const).map((k) => r.covers?.[k] ? <figure key={k}>{/\.(jpe?g|png)$/i.test(r.covers[k]!) ? <img src={epFileUrl(ep.id, r.covers[k]!)} alt={`${k} cover`} /> : fileLink(ep, r.covers[k])}<figcaption>{k === 'youtube' ? 'YouTube thumbnail' : 'Facebook cover (vertical)'}</figcaption></figure> : null)}</div> : null;
+    case 'covers': return r.covers ? <CoversView ep={ep} /> : null;
     case 'captions': return r.captions ? <CaptionsView ep={ep} /> : null;
     case 'page': return r.page ? <section className="fx__card"><table className="sc__kv"><tbody><Row k="Page" v={r.page.url ? <a href={r.page.url} target="_blank" rel="noreferrer">{r.page.url}</a> : ''} /><Row k="Published" v={r.page.published ? 'Yes' : 'Drafts only'} /></tbody></table></section> : null;
     case 'file': return r.records ? <section className="fx__card"><table className="sc__kv"><tbody><Row k="Drive" v={r.records.drive} /><Row k="Sheet row" v={r.records.sheetRow} /><Row k="Notion" v={r.records.notion} /><Row k="Video link for the schedule" v={r.records.videoUrl ? 'Set (temporary)' : ''} /></tbody></table></section> : null;
@@ -130,6 +130,21 @@ function Body({ ep, s }: { ep: Episode; s: StageId }) {
   }
 }
 
+/** The covers, and every YouTube thumbnail variant as a preview to pick from. */
+function CoversView({ ep }: { ep: Episode }) {
+  const r = ep.showcase!, cur = r.covers?.youtube;
+  const [msg, setMsg] = useState<string | null>(null);
+  const variants = (r.files.covers ?? []).filter((f) => /1280x720\.(jpe?g|png)$/i.test(f));
+  const pick = (f: string) => { setMsg(null); socialApi.showcaseEdit(ep.id, { coverYoutube: f }).then(() => setMsg('Picked.'), (e) => setMsg((e as Error).message)); };
+  return (
+    <>
+      <div className="sc__covers">{(['youtube', 'facebook'] as const).map((k) => r.covers?.[k] ? <figure key={k}>{/\.(jpe?g|png)$/i.test(r.covers[k]!) ? <img src={epFileUrl(ep.id, r.covers[k]!)} alt={`${k} cover`} /> : fileLink(ep, r.covers[k])}<figcaption>{k === 'youtube' ? 'YouTube thumbnail (in use)' : 'Facebook cover (vertical)'}</figcaption></figure> : null)}</div>
+      {variants.length > 1 && <section className="fx__card"><h3>YouTube thumbnail: pick one</h3>
+        <div className="sc__variants">{variants.map((f) => <figure key={f} className={f === cur ? 'is-on' : ''}><img src={epFileUrl(ep.id, f)} alt={f} /><figcaption><span>{f.split('/').pop()}</span>{f === cur ? <b>In use</b> : <button type="button" className="btn btn--secondary btn--sm" disabled={ep.stages.schedule.status === 'done'} onClick={() => pick(f)}>Use this</button>}</figcaption></figure>)}</div>
+        {msg && <small>{msg}</small>}</section>}
+    </>
+  );
+}
 function ScriptView({ ep }: { ep: Episode }) {
   const sc = ep.showcase!.script!, editable = ep.stages.script.status === 'needs_you';
   const [lines, setLines] = useState(sc.lines);

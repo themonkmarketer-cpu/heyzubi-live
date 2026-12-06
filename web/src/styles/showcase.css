@@ -23,3 +23,4 @@
 .sc__sure, .sc__notes { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 @media (max-width: 900px) { .sc .fx__body { grid-template-columns: 1fr; } .sc__side { max-height: none; } }
 .sc__pre { white-space: pre-line; }
+.sc__variants{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}.sc__variants figure{margin:0;display:flex;flex-direction:column;gap:6px;padding:6px;border-radius:12px;border:2px solid transparent}.sc__variants figure.is-on{border-color:var(--s-done)}.sc__variants img{width:100%;border-radius:8px}.sc__variants figcaption{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}

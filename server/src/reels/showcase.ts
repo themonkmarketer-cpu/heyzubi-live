@@ -643,6 +643,14 @@ export function showcaseEdit(id: string, b: Record<string, any>) {
       if (Array.isArray(b.captions.tags)) q.captions.tags = b.captions.tags.map((t: unknown) => String(t).slice(0, 60).trim()).filter(Boolean).slice(0, 20);
       q.checks.captions = stageChecks(x, 'captions');
     }
+    // the owner picks the YouTube thumbnail from the variants the covers step holds (until it is scheduled)
+    if (b.coverYoutube !== undefined) {
+      const f = String(b.coverYoutube);
+      if (!(q.files.covers ?? []).includes(f) || !/\.(jpe?g|png)$/i.test(f)) throw new ReelError('That picture isn’t one of this episode’s covers.');
+      if (x.stages.schedule.status === 'done') throw new ReelError('It is scheduled already.');
+      q.covers = { ...q.covers, youtube: f };
+      q.checks.covers = stageChecks(x, 'covers');
+    }
     if (b.dry !== undefined) q.dry = !!b.dry;
     if (b.caps && typeof b.caps === 'object') { const k = Number(b.caps.kieCredits), c = Number(b.caps.elevenChars); if (k >= q.spend.kieCredits && c >= q.spend.elevenChars && k <= 5000 && c <= 100_000) q.caps = { kieCredits: k, elevenChars: c }; else throw new ReelError('A cap is at least what is spent already, and at most 5000 credits or 100000 characters.'); }
   });
