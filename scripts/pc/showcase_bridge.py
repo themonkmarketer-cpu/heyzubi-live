@@ -212,6 +212,7 @@ def prompt_for(job, here):
         *["- " + r for r in job.get("rules", [])],
         "- Spend at most inputs.cap (kie credits, ElevenLabs characters); check the balance before and after and report both.",
         "- The owner's notes for this stage (inputs.notes) and their decisions (inputs.decisions) are binding.",
+        "- Every web page (Systeme, PayPal, YouTube Studio, Facebook, Drive) goes through the browse MCP tools (mcp__browse__*), which drive Murtaza's own signed-in Chrome. Never the built-in browser pane, a headless browser or another browser profile. Close the tabs you opened when done.",
         "",
         "Put everything you make for HeyZubi in the out/ folder here (working files may stay in the project folders the workflow names).",
         "Finish by writing out/result.json in exactly this shape, where OUT is %s:" % job["out"],

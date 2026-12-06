@@ -95,6 +95,7 @@ const HARD_RULES = [
   'Every ✋ gate is the owner’s, in HeyZubi: finish this stage, write the result and stop. Never decide a gate yourself.',
   'Never post, schedule, publish, delete or message anything unless this job’s phase says so, and never spend above inputs.cap.',
   'Never print or save a token, key or password; if a sign-in is needed, stop and say so in the result.',
+  'Every web page goes through the browse MCP (mcp__browse__*, Murtaza’s own signed-in Chrome): never the built-in browser pane or another browser. Close the tabs you opened.',
   'Public copy: no em dash, never “demo” or “sample”, no earnings claims, never say the featured channel uses AI or Claude.',
 ];
 
