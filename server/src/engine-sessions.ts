@@ -24,8 +24,21 @@ db.exec("CREATE TABLE IF NOT EXISTS engine_sessions (session_id TEXT PRIMARY KEY
 const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'chat';
 /** Hermes finds the session by this key. The main member's keeps the key it was made with, so its history stays. */
 const sessionKey = (botId: string, roomId?: string) => (roomId ? `heyzubi-${botId}-${roomId}` : botId === primaryBotId() ? 'hermes-heyzubi' : `heyzubi-${botId}`);
-/** What Hermes shows: heyzubi-<the member's or the group's name>. */
-export const sessionTitle = (botId: string, roomId?: string) => `heyzubi-${slug(String((db.prepare('SELECT name FROM bots WHERE id=?').get(roomId ?? botId) as any)?.name ?? 'chat'))}`;
+/**
+ * A conversation that is neither a team member's nor a group's, with its own session and the title it was given: a
+ * Reels Factory series that isn't Leo's (Murtaza, 6 Dec 2026: Bohratoons in "its own dedicated session bohratoons |
+ * reelsfactory-heyzubi" on Hermes). Kept here so the hourly name check keeps the title after a restart.
+ */
+db.exec('CREATE TABLE IF NOT EXISTS engine_session_titles (room TEXT PRIMARY KEY, title TEXT NOT NULL)');
+export function namedRoom(room: string, title: string): string {
+  db.prepare('INSERT INTO engine_session_titles(room,title) VALUES (?,?) ON CONFLICT(room) DO UPDATE SET title=excluded.title').run(room, title.slice(0, 100));
+  return room;
+}
+/** What Hermes shows: heyzubi-<the member's or the group's name>, or a named room's own title. */
+export const sessionTitle = (botId: string, roomId?: string) => {
+  const own = roomId ? (db.prepare('SELECT title FROM engine_session_titles WHERE room=?').get(roomId) as { title: string } | undefined)?.title : undefined;
+  return own ?? `heyzubi-${slug(String((db.prepare('SELECT name FROM bots WHERE id=?').get(roomId ?? botId) as any)?.name ?? 'chat'))}`;
+};
 const kindOf = (roomId?: string) => (roomId ? `room:${roomId}` : 'chat');
 export const chatHeaders = (botId: string, engine: EngineRef, roomId?: string): Record<string, string> => (engine.key && engineKind(botId) ? { 'X-Hermes-Session-Key': sessionKey(botId, roomId) } : {});
 /** That session's id, once a turn has run in it. */

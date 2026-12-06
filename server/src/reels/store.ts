@@ -242,11 +242,16 @@ export function blockSlot(at: string, why: string | null) {
 export interface Show { id: string; name: string; handle: string; createdAt: number; archived?: boolean; from?: string; language?: string; niche?: string }
 const SHOWS = () => path.join(socialDir(), 'shows.json');
 const savedShows = (): Show[] => readJson<{ list: Show[] }>(SHOWS(), { list: [] }).list.filter((s) => s && s.id && s.id !== DEFAULT_SERIES);
-function writeShows(list: Show[]) { ensureDir(SHOWS()); fs.writeFileSync(SHOWS(), JSON.stringify({ list }, null, 2)); }
+/**
+ * What the Series dropdown calls a series, where that isn't the series' own name: Leo's is "murtazabuildsai |
+ * reelsfactory-heyzubi" (Murtaza, 6 Dec 2026), while its series.json keeps "Leo's 24-Hour Fix" for the prompts and captions.
+ */
+const labels = (): Record<string, string> => readJson<{ labels?: Record<string, string> }>(SHOWS(), {}).labels ?? {};
+function writeShows(list: Show[], lab = labels()) { ensureDir(SHOWS()); fs.writeFileSync(SHOWS(), JSON.stringify({ list, ...(Object.keys(lab).length ? { labels: lab } : {}) }, null, 2)); }
 /** Leo's series first (its name and handle from its own series.json), then the ones added in the app. */
 export function shows(): Show[] {
   const s = readJson<Partial<Series> | null>(path.join(seriesDirOf(DEFAULT_SERIES), 'series.json'), null);
-  return [{ id: DEFAULT_SERIES, name: s?.name || 'Leo’s 24-Hour Fix', handle: s?.handle || '', createdAt: 0 }, ...savedShows()];
+  return [{ id: DEFAULT_SERIES, name: labels()[DEFAULT_SERIES] || s?.name || 'Leo’s 24-Hour Fix', handle: s?.handle || '', createdAt: 0 }, ...savedShows()];
 }
 export const showExists = (id: string) => shows().some((s) => s.id === id);
 /** Folders a series can be brought in from: social/import/<folder>, in the same shape as a series folder. */
@@ -285,9 +290,15 @@ export function createShow(o: { name: string; handle?: string; how: 'copy' | 'bl
   writeShows([...savedShows(), show]);
   return show;
 }
-/** Leo's series is changed in its own files, never here. */
+/** Leo's series is changed in its own files, never here: only the name its dropdown shows can be set (shows.json labels). */
 export function updateShow(id: string, p: { name?: string; handle?: string; archived?: boolean }): Show {
-  if (id === DEFAULT_SERIES) throw new ReelError('Leo’s series is kept as it is.');
+  if (id === DEFAULT_SERIES) {
+    if (p.handle !== undefined || p.archived !== undefined || p.name === undefined) throw new ReelError('Leo’s series is kept as it is; only the name shown in the Series list can change.');
+    const n = String(p.name).replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (n.length < 2) throw new ReelError('Give the series a name.');
+    writeShows(savedShows(), { ...labels(), [DEFAULT_SERIES]: n });
+    return shows()[0];
+  }
   const list = savedShows(), s = list.find((x) => x.id === id);
   if (!s) throw new ReelError('There is no such series.');
   if (p.name !== undefined) { const n = String(p.name).trim().slice(0, 80); if (n.length < 2) throw new ReelError('Give the series a name.'); s.name = n; }

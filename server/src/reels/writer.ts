@@ -3,9 +3,9 @@
 import fs from 'node:fs';
 import { engineFor, primaryBotId } from '../engine.js';
 import { composioFresh } from '../panels.js';
-import { chatHeaders, dropOneOff, hideOneOff, noteChat } from '../engine-sessions.js';
+import { chatHeaders, dropOneOff, hideOneOff, namedRoom, noteChat } from '../engine-sessions.js';
 import { getBotRow } from '../store.js';
-import { ReelError } from './store.js';
+import { currentSeries, DEFAULT_SERIES, ReelError, shows } from './store.js';
 
 async function ask(instructions: string, content: any[], minutes: number, signal?: AbortSignal, rule = 'Do not call any tools and do not ask questions. Answer with one JSON object only: no prose before or after it, no code fence.', effort = 'high', onUsage?: (tokens: number) => void, talk = false): Promise<string> {
   const botId = primaryBotId();
@@ -15,7 +15,11 @@ async function ask(instructions: string, content: any[], minutes: number, signal
   const ctrl = AbortSignal.any([AbortSignal.timeout(minutes * 60_000), ...(signal ? [signal] : [])]);
   let res: Response | null = null;
   // What the owner says goes in the team member's one session; work nobody talks in gets a hidden one that is deleted.
-  const chat = talk ? chatHeaders(botId, engine) : {}, inChat = Object.keys(chat).length > 0;
+  // Each series talks in a Hermes session of its own, titled with its name in the Series list (Murtaza, 6 Dec 2026:
+  // Bohratoons in "bohratoons | reelsfactory-heyzubi", Leo in "murtazabuildsai | reelsfactory-heyzubi"), no longer in
+  // the team member's own session (hermes-heyzubi).
+  const sid = currentSeries() || DEFAULT_SERIES, room = talk ? namedRoom(`series-${sid}`, shows().find((s) => s.id === sid)?.name ?? sid) : undefined;
+  const chat = talk ? chatHeaders(botId, engine, room) : {}, inChat = Object.keys(chat).length > 0;
   try {
     res = await fetch(`${engine.url}/v1/responses`, {
       method: 'POST', signal: ctrl,
@@ -27,7 +31,7 @@ async function ask(instructions: string, content: any[], minutes: number, signal
         model_options: { reasoning_effort: effort },
       }),
     });
-    if (inChat) noteChat(botId, engine, res); else hideOneOff(botId, engine, res);
+    if (inChat) noteChat(botId, engine, res, room); else hideOneOff(botId, engine, res);
     if (!res.ok || !res.body) throw new ReelError(`The writer didn’t answer (HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 160)}).`);
     let text = '', done = '', buf = '';
     const dec = new TextDecoder();
