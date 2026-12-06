@@ -1,7 +1,11 @@
 // Reels Factory's API. Types mirror server/src/reels/types.ts.
 import { lsGet, lsSet } from './storage';
+/** Leo's stages (and every episode made before a series could choose its own). */
 export const STAGES = ['story', 'script', 'cast', 'screens', 'storyboard', 'render', 'review', 'edit', 'cover', 'package', 'schedule'] as const;
-export type StageId = (typeof STAGES)[number];
+/** Every stage any series can have (server/src/reels/types.ts). */
+export type StageId = (typeof STAGES)[number] | 'keyframes' | 'lipsync';
+/** The stages this episode runs, in order: its series' own list, or Leo's. */
+export const stagesOf = (e: { stageList?: StageId[] }): StageId[] => (e.stageList?.length ? e.stageList : [...STAGES]);
 export type StageStatus = 'idle' | 'ready' | 'running' | 'needs_you' | 'done' | 'failed' | 'stale';
 export interface StageState { status: StageStatus; progress?: string; error?: string; startedAt?: number; endedAt?: number; approvedAt?: number; approval?: string }
 export interface Check { id: string; label: string; ok: boolean; level: 'must' | 'should'; detail?: string }
@@ -16,6 +20,8 @@ export interface Episode {
   autopilot?: { on: boolean; from: string; to: string; dry: boolean; startedAt: number; endedAt?: number; result?: string };
   /** The posting slot the owner picked, before or after the captions exist. */
   wantSlot?: string | null;
+  /** The series' own stage list (none: Leo's); work or family (a series with a platform rule). */
+  stageList?: StageId[]; kind?: 'work' | 'family';
   id: string; num: number; title: string; createdAt: number; updatedAt: number; capUsd: number; auto: boolean; archived?: boolean; aiConfirmed?: 'yes' | 'later'; comments?: Comment[]; spent: number; running: StageId | null; blocked: Record<StageId, string>;
   stages: Record<StageId, StageState>; events: { id: number; at: number; stage: string | null; kind: string; text: string }[];
   ledger: { at: number; what: string; provider: string; model?: string; usd: number; estimate?: number; state: string }[];
@@ -34,7 +40,7 @@ export interface StudioOpen { state: 'open' | 'working' | 'failed'; note?: strin
 export interface Comment { id: string; at: number; text: string; part?: number; shot?: number; t?: number; x?: number; y?: number; done?: boolean }
 export interface ChatState { agent: string; online: boolean; talk: number; talks: { talk: number; at: number; n: number; title: string }[]; did: string[]; busy: string | null; step?: { stage: StageId; text: string } | null; waiting?: string[]; messages: { id: number; at: number; role: 'you' | 'agent'; text: string; data: { did?: string[]; no?: string[]; tokens?: number; images?: string[]; error?: boolean; step?: boolean; proposals?: { label: string; why?: string; kind: string; usd?: number; state: 'open' | 'done' | 'no' | 'old' }[] } }[] }
 export interface Slot { at: string; label: string; us: string; taken?: string }
-export interface Brief { id: string; num: number; title: string; updatedAt: number; createdAt: number; archived: boolean; stages: Record<StageId, StageStatus>; progress: string | null; spent: number; cap: number; cover: string | null; slot: string | null; trade: string; aiEmployee: string; keyword: string; cast: string[]; platforms: string[]; links: Record<string, string>; scheduled: boolean; page?: string; pagePreview?: string | null }
+export interface Brief { stageList?: StageId[]; id: string; num: number; title: string; updatedAt: number; createdAt: number; archived: boolean; stages: Record<StageId, StageStatus>; progress: string | null; spent: number; cap: number; cover: string | null; slot: string | null; trade: string; aiEmployee: string; keyword: string; cast: string[]; platforms: string[]; links: Record<string, string>; scheduled: boolean; page?: string; pagePreview?: string | null }
 export interface Past { num: number; title: string; trade: string; aiEmployee: string; slot: string | null; usd: number | null; status: string; cast: string[]; hook: string[]; cover: string | null; links: Record<string, string>; youtubeAt: string | null; youtubeTitle: string; keyword: string; platforms: string[]; page?: string; pagePreview?: string | null }
 export interface Posting { signedIn: Record<'instagram' | 'facebook' | 'youtube' | 'whatsapp', boolean>; open: boolean; busy: boolean; accounts: Record<'instagram' | 'facebook' | 'youtube', string | null> }
 export interface CastInfo { key: string; name: string; about: string; image: string; look: string; voice: string; role?: 'hero' | 'closer' | '' }
@@ -130,9 +136,11 @@ export const STAGE_INFO: Record<StageId, { name: string; what: string; gate?: st
   script: { name: 'Script', what: 'Lines, shots, keywords, screens, checked against the series rules', gate: 'You approve, with a spending limit' },
   cast: { name: 'Cast', what: 'New characters’ pictures and voices', gate: 'You approve' },
   screens: { name: 'Screens', what: 'Phone and laptop screens, before any render' },
+  keyframes: { name: 'Keyframes', what: 'One still per scene, from the cast sheets, and the price of the render', gate: 'You approve the render' },
   storyboard: { name: 'Storyboard', what: 'The two prompts and the price', gate: 'You approve the render' },
   render: { name: 'Render', what: 'Two 30-second parts on TopView (kie.ai as fallback)' },
   review: { name: 'Review', what: 'Lines, voices, cuts and picture checked', gate: 'You approve, or retake' },
+  lipsync: { name: 'Lip sync', what: 'Each speaking shot synced to its recorded line', gate: 'You approve' },
   edit: { name: 'Edit', what: 'Screens, captions, clock, theme, sounds, loudness', gate: 'You approve the cut' },
   cover: { name: 'Cover', what: 'Frames from the finished video', gate: 'You pick' },
   package: { name: 'Captions', what: 'Captions, tags, comments and the slot', gate: 'You approve' },

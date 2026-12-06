@@ -8,10 +8,12 @@ import { musts } from './checks.js';
 import { openForSignIn, PLATFORMS, postAll, postingBusy, postStatus, signedIn, TITLE, unscheduleAll, type Platform } from './poster.js';
 import { approve, flow, hold, isRunning, left, release, start } from './stages.js';
 import { allEpisodes, getEpisode, inSeries, istToMs, log, patch, ReelError, seriesOf, slotLabel, spent } from './store.js';
-import { STAGES, type Episode, type StageId } from './types.js';
+import { stagesOf, type Episode, type StageId } from './types.js';
+import { gateNote } from './profile.js';
 
-export type GateKind = 'story' | 'script' | 'cast' | 'storyboard' | 'cut' | 'cover' | 'captions' | 'schedule' | 'again';
-export const GATES: GateKind[] = ['story', 'script', 'cast', 'storyboard', 'cut', 'cover', 'captions', 'schedule', 'again'];
+// screens, keyframes, part and lipsync: the gates of a series that stops there (formula.json "gates"); Leo's never ask them.
+export type GateKind = 'story' | 'script' | 'cast' | 'storyboard' | 'cut' | 'cover' | 'captions' | 'schedule' | 'again' | 'screens' | 'keyframes' | 'part' | 'lipsync';
+export const GATES: GateKind[] = ['story', 'script', 'cast', 'storyboard', 'cut', 'cover', 'captions', 'schedule', 'again', 'screens', 'keyframes', 'part', 'lipsync'];
 export interface Ask { label: string; why?: string; kind: string; args: Record<string, any>; usd?: number; state: 'open' | 'done' | 'no' | 'old' }
 type Post = (id: string, text: string, data?: { proposals?: Ask[]; step?: boolean; error?: boolean; images?: string[]; /** Not said again when it is already in the thread. */ once?: boolean }) => void;
 let post: Post = () => {};
@@ -25,19 +27,26 @@ const bad = (l: { ok: boolean; label: string; detail?: string }[]) => l.filter((
 /** The spending limit a new episode gets (dollars). */
 export const EPISODE_CAP = 9;
 const CAP = EPISODE_CAP;
-const NAME: Record<StageId, string> = { story: 'Story', script: 'Script', cast: 'Cast', screens: 'Screens', storyboard: 'Storyboard', render: 'Render', review: 'The check of the parts', edit: 'The cut', cover: 'Cover', package: 'Captions', schedule: 'Schedule' };
-const STARTED: Partial<Record<StageId, string>> = { story: 'Thinking up four stories', script: 'Building the script', cast: 'Building the cast', screens: 'Drawing the screens', storyboard: 'Building the storyboard and asking TopView for the price (free)', render: 'Rendering: Part 2 first, then Part 1', review: 'Checking both parts', edit: 'Making the cut', cover: 'Pulling cover frames from the cut', package: 'Writing the captions' };
+const NAME: Record<StageId, string> = { story: 'Story', script: 'Script', cast: 'Cast', screens: 'Screens', keyframes: 'Keyframes', storyboard: 'Storyboard', render: 'Render', review: 'The check of the parts', lipsync: 'Lip sync', edit: 'The cut', cover: 'Cover', package: 'Captions', schedule: 'Schedule' };
+const STARTED: Partial<Record<StageId, string>> = { story: 'Thinking up four stories', script: 'Building the script', cast: 'Building the cast', screens: 'Drawing the screens', storyboard: 'Building the storyboard and asking TopView for the price (free)', render: 'Rendering: Part 2 first, then Part 1', review: 'Checking both parts', edit: 'Making the cut', cover: 'Pulling cover frames from the cut', package: 'Writing the captions', keyframes: 'Drawing one keyframe still per scene', lipsync: 'Lip-syncing each speaking shot to its recorded line' };
+/** What a step says when it starts, in a series made its own way (recording every line, one part at a time). */
+const startedSay = (e: Episode, stage: StageId): string | undefined => {
+  if (stage === 'cast' && e.stageList) return 'Recording every line and building the cast';
+  if (stage === 'render' && e.stageList) { const p = e.render.parts.findIndex((x) => x.picked === null || !x.approvedAt); return p >= 0 ? `Rendering Part ${p + 1} of ${e.render.parts.length}` : 'Rendering'; }
+  return STARTED[stage];
+};
 
 /** What a step says when it starts, waits or stops. */
 function announce(id: string, stage: StageId, what: 'started' | 'needs' | 'failed') {
   const e = getEpisode(id);
   if (!e) return;
-  if (what === 'started') { if (STARTED[stage]) setTimeout(() => { try { if (getEpisode(id)) post(id, STARTED[stage]!, { step: true }); } catch { /* deleted */ } }, 40); return; } // after the answer that started it
+  if (what === 'started') { const t = startedSay(e, stage); if (t) setTimeout(() => { try { if (getEpisode(id)) post(id, t, { step: true }); } catch { /* deleted */ } }, 40); return; } // after the answer that started it
   if (what === 'failed') {
     post(id, `**${NAME[stage]} stopped.** ${e.stages[stage].error ?? ''}\n\nReply **again** to go on from here, or tell me what to do.`, { error: true, proposals: [gate('again', `${NAME[stage]} again`, { stage })] });
     return;
   }
   const s = e.script, m = money(e);
+  if (e.stageList && seriesAsk(e, stage, m)) return;
   switch (stage) {
     case 'story':
       post(id, `**Four stories are ready.** They are on the Story tab.\n\n${e.story.options.map((o, i) => `${i + 1}. **${o.title}** (${o.trade}): “${o.hookLine}”`).join('\n')}\n\nReply with a **number** and I build the script, or tell me your own story.`, { proposals: [gate('story', 'Pick a story')] });
@@ -94,6 +103,45 @@ function announce(id: string, stage: StageId, what: 'started' | 'needs' | 'faile
     default: return;
   }
 }
+/**
+ * The questions of a series made its own way (Bohratoons): every line recorded at the cast, the screens and keyframes
+ * approved before any render, each part approved before the next, the lip sync. false: Leo's question fits it.
+ */
+function seriesAsk(e: Episode, stage: StageId, m: string): boolean {
+  const id = e.id, note = gateNote(stage), why = note ? `\n\n_${note}_` : '';
+  switch (stage) {
+    case 'cast': {
+      const l = e.lines ?? [], low = l.filter((x) => (x.score ?? 0) < 0.75 || x.error);
+      post(id, `**The voices are recorded:** ${l.filter((x) => x.file).length} of ${l.length} lines, each the best of its takes by what Whisper hears.${low.length ? ` Listen to these first: ${low.map((x) => `${x.id}${x.error ? ` (${x.error})` : ` (${Math.round((x.score ?? 0) * 100)}%)`}`).join(', ')}.` : ''} The cast: ${e.cast.map((c) => c.name).join(', ')}.${e.cast.filter((c) => c.lookalike || c.offLock).map((c) => `\n\n**${c.name}** ${c.lookalike ? `may be drawn as ${c.lookalike}` : `doesn’t match the description (${c.offLock})`}.`).join('')}${why}\n\nReply **approve**, or tell me which line to record again.`, { proposals: [gate('cast', 'Approve the voices and the cast')] });
+      return true;
+    }
+    case 'screens':
+      post(id, `**The screens are drawn:** ${e.screens.map((x) => x.title).join(', ') || 'none in this script'}. They are on the Screens tab.${why}\n\nReply **approve** and I draw the keyframes, or tell me what to change.`, { proposals: [gate('screens', 'Approve the screens')] });
+      return true;
+    case 'keyframes': {
+      const k = e.keyframes ?? [], q = e.storyboard?.quoteUsd ?? null, bad = musts(e.storyboard?.checks ?? []);
+      const head = `**${k.filter((x) => x.state === 'completed').length} keyframes are ready** on the Keyframes tab${k.some((x) => x.state === 'failed') ? `, and ${k.filter((x) => x.state === 'failed').length} failed` : ''}.`;
+      if (bad.length) { post(id, `${head} The render prompts need a change first: ${bad.map((c) => `${c.label}${c.detail ? ` (${c.detail})` : ''}`).join('; ')}.`); return true; }
+      if (q === null) { post(id, `${head} There is no price for the render yet.`, { proposals: [gate('again', 'Keyframes again', { stage: 'keyframes' })] }); return true; }
+      if (q > left(e) + 0.005) { post(id, `${head} Rendering all ${e.render.parts.length} parts costs up to ${usd(q)} and ${m}. Tell me a higher limit, for example “limit $12”.`); return true; }
+      post(id, `${head} Rendering all ${e.render.parts.length} parts, one at a time, costs **up to ${usd(q)}**; ${m}.${why}\n\nReply **approve** and I render Part 1, or tell me which keyframe to change.`, { proposals: [gate('keyframes', `Approve the keyframes; render up to ${usd(q)}`, {}, q)] });
+      return true;
+    }
+    case 'render': {
+      const i = e.render.parts.findIndex((p) => p.picked !== null && !p.approvedAt);
+      if (i < 0) return false;
+      const n = e.render.parts.length, v = e.render.parts[i].versions.find((x) => x.v === e.render.parts[i].picked);
+      post(id, `**Part ${i + 1} of ${n} is ready**${v?.usd ? ` (${usd(v.usd)})` : ''}. Watch it on the Render tab.${why}\n\nReply **approve** and I ${i + 1 < n ? `render Part ${i + 2}` : 'go on to the lip sync'}, or tell me what to retake.`, { proposals: [gate('part', `Approve Part ${i + 1}`, { part: i + 1 })] });
+      return true;
+    }
+    case 'lipsync': {
+      const l = e.lipsync?.shots ?? [], off = l.filter((x) => x.state === 'failed');
+      post(id, `**The lip sync is done:** ${l.filter((x) => x.state === 'completed').length} of ${l.filter((x) => x.state !== 'skipped').length} speaking shots${off.length ? `; not done: ${off.map((x) => `Part ${x.part} shot ${x.shot} (${x.error ?? 'failed'})`).join(', ')}` : ''}.${why}\n\nReply **approve** and I make the cut.`, { proposals: [gate('lipsync', 'Approve the lip sync')] });
+      return true;
+    }
+    default: return false;
+  }
+}
 /** The autopilot (agent.ts): it looks after a step has asked or stopped, once the question is in the thread. */
 let autoHook: (id: string, stage: StageId, what: 'needs' | 'failed') => void = () => {};
 export const setAuto = (f: typeof autoHook) => { autoHook = f; };
@@ -105,7 +153,7 @@ flow.on = (id: string, stage: StageId, what: 'started' | 'needs' | 'failed') => 
 export function ensureAsk(id: string) {
   const e = getEpisode(id);
   if (!e || isRunning(id) || (e.stages.schedule.status === 'needs_you' && e.schedule.method && (e.schedule.method === 'self' || !Object.values(e.schedule.results).some((r) => r.status === 'failed')))) return;
-  const s = STAGES.find((k) => ['needs_you', 'failed'].includes(e.stages[k].status));
+  const s = stagesOf(e).find((k) => ['needs_you', 'failed'].includes(e.stages[k].status));
   if (!s) return;
   const p = post;
   post = (i, t, d = {}) => p(i, t, { ...d, once: true });
@@ -172,6 +220,15 @@ export async function carryOut(id: string, a: Ask, x: { pick?: number; custom?: 
       approve(id, 'cover', { file: c.file, words: `Cover ${x.pick} (${c.t.toFixed(1)} s)${words ? `. ${words}` : ''}` });
       return `Cover ${x.pick} it is.`;
     }
+    case 'screens': approve(id, 'screens', { words: `Screens approved${words ? `. ${words}` : ''}` }); return 'The screens are approved.';
+    case 'keyframes': approve(id, 'keyframes', { confirmUsd: (a.usd ?? 0) + 0.005, words: `Keyframes approved; render up to ${usd(a.usd ?? 0)}${words ? `. ${words}` : ''}` }); return `Approved: up to ${usd(a.usd ?? 0)}, one part at a time.`;
+    case 'part': {
+      const n = Number(a.args.part), p = e.render.parts[n - 1];
+      if (!p || p.picked === null || p.approvedAt) throw new ReelError(`Part ${n} isn’t waiting for you any more.`);
+      approve(id, 'render', { part: n, words: `Part ${n} approved${words ? `. ${words}` : ''}` });
+      return `Part ${n} is approved.`;
+    }
+    case 'lipsync': approve(id, 'lipsync', { words: `Lip sync approved${words ? `. ${words}` : ''}` }); return 'The lip sync is approved.';
     case 'captions': approve(id, 'package', { words: `Captions approved for ${String(e.pack?.slot ?? '').replace('T', ' ')} IST${words ? `. ${words}` : ''}` }); return 'The captions are approved and the publish pack is made.';
     case 'schedule': return askSchedule(id, x.words ?? '');
     case 'again': await start(id, a.args.stage as StageId); return '';

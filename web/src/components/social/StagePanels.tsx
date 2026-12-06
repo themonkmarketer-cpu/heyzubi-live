@@ -33,6 +33,14 @@ function CopyBtn({ text }: { text: string }) {
 const waiting = (ep: Episode, s: StageId) => ep.stages[s].status === 'needs_you';
 const mustBad = (l: Check[]) => l.filter((c) => !c.ok && c.level === 'must');
 
+// ---------- a series' own stages (keyframes, lip sync): filled in by later steps ----------
+function Keyframes({ ep }: P) {
+  return <p className="social__fine">{ep.stages.keyframes?.status === 'idle' ? 'One keyframe still per scene, drawn after the screens are approved.' : 'Keyframes are on their way.'}</p>;
+}
+function LipSync({ ep }: P) {
+  return <p className="social__fine">{ep.stages.lipsync?.status === 'idle' ? 'Each speaking shot is lip-synced to its recorded line after the last part is approved.' : 'Lip sync is on its way.'}</p>;
+}
+
 // ---------- 1 story ----------
 function Story({ ep, busy, act }: P) {
   const [sel, setSel] = useState<number | null>(null);
@@ -381,4 +389,4 @@ function Schedule({ ep, busy, act, slots }: P) {
   );
 }
 
-const PANELS: Record<StageId, (p: P) => ReactNode> = { story: Story, script: ScriptPanel, cast: CastPanel, screens: Screens, storyboard: Storyboard, render: Render, review: ReviewPanel, edit: EditPanel, cover: Cover, package: Package, schedule: Schedule };
+const PANELS: Record<StageId, (p: P) => ReactNode> = { story: Story, script: ScriptPanel, cast: CastPanel, screens: Screens, keyframes: Keyframes, storyboard: Storyboard, render: Render, review: ReviewPanel, lipsync: LipSync, edit: EditPanel, cover: Cover, package: Package, schedule: Schedule };

@@ -12,8 +12,9 @@ import { download, GEN_NAME, genPrefs, hfImageSubmit, hfVideoQuote, hfVideoSubmi
 import { buildPrompt, imageBody, leadKey, named, refsFor, retakeBody, videoBody, videoKey, type PartRefs } from './prompts.js';
 import { buildScreens } from './screens.js';
 import { allEpisodes, ensureDir, epDir, epFile, formula, inSeries, seriesEpisodes, seriesOf, getEpisode, getKey, listEpisodes, log, ownerOf, patch, ReelError, series, seriesDir, seriesText, slots, spent } from './store.js';
-import { STAGES, type CastMember, type Episode, type PartReview, type Probe, type RenderVersion, type Script, type Shot, type StageId, type StoryOption } from './types.js';
+import { stagesOf, type CastMember, type Episode, type PartReview, type Probe, type RenderVersion, type Script, type Shot, type StageId, type StoryOption } from './types.js';
 import { askJson, autocomplete } from './writer.js';
+import { audience, gated, hasPlatformRule, isEnglish, platformsFor, searchLocale } from './profile.js';
 import { ensureTopviewFunds } from './poster.js';
 
 const running = new Map<string, { stage: StageId; ctrl: AbortController }>();
@@ -21,22 +22,25 @@ const running = new Map<string, { stage: StageId; ctrl: AbortController }>();
 export const flow: { on: (id: string, stage: StageId, what: 'started' | 'needs' | 'failed') => void } = { on: () => {} };
 const tell = (id: string, stage: StageId, what: 'started' | 'needs' | 'failed') => { try { flow.on(id, stage, what); } catch (e) { console.warn('[reels] thread:', (e as Error).message); } };
 export const isRunning = (id: string) => running.get(id)?.stage ?? null;
-const idx = (s: StageId) => STAGES.indexOf(s);
 const say = (id: string, stage: StageId, t: string) => patch(id, (e) => { e.stages[stage].progress = t; });
+/** The stage after (or before) this one in the episode's own list. */
+export const nextStage = (e: Episode, s: StageId): StageId | undefined => { const l = stagesOf(e); return l[l.indexOf(s) + 1]; };
+const prevStage = (e: Episode, s: StageId): StageId | undefined => { const l = stagesOf(e), i = l.indexOf(s); return i > 0 ? l[i - 1] : undefined; };
 
 /** Everything after a stage that had finished is out of date now; the next one can run. */
-function cascade(e: Episode, from: StageId) {
-  for (const s of STAGES.slice(idx(from) + 1)) { const st = e.stages[s]; if (['done', 'needs_you', 'failed'].includes(st.status)) { st.status = 'stale'; delete st.approvedAt; delete st.approval; } }
+export function cascade(e: Episode, from: StageId) {
+  const l = stagesOf(e);
+  for (const s of l.slice(l.indexOf(from) + 1)) { const st = e.stages[s]; if (['done', 'needs_you', 'failed'].includes(st.status)) { st.status = 'stale'; delete st.approvedAt; delete st.approval; } }
 }
 function openNext(e: Episode, after: StageId) {
-  const n = STAGES[idx(after) + 1];
+  const n = nextStage(e, after);
   if (n && (e.stages[n].status === 'idle')) e.stages[n].status = 'ready';
 }
 export function finish(id: string, stage: StageId, approval?: string) {
   patch(id, (e) => { const st = e.stages[stage]; st.status = 'done'; st.endedAt = now(); delete st.progress; delete st.error; if (approval) { st.approvedAt = now(); st.approval = approval.slice(0, 300); } openNext(e, stage); });
   if (approval) log(id, stage, 'approve', approval);
   const e = getEpisode(id)!;
-  const n = STAGES[idx(stage) + 1];
+  const n = nextStage(e, stage);
   if (n && ['ready', 'stale'].includes(e.stages[n].status) && n !== 'schedule') void start(id, n).catch(() => {});
   if (n === 'schedule') { patch(id, (x) => { if (['ready', 'idle', 'stale'].includes(x.stages.schedule.status)) x.stages.schedule.status = 'needs_you'; }); tell(id, 'schedule', 'needs'); }
 }
@@ -45,7 +49,8 @@ const needYou = (id: string, stage: StageId) => { patch(id, (e) => { e.stages[st
 /** Why a stage can't start now, or ''. */
 export function blocked(e: Episode, stage: StageId): string {
   if (running.has(e.id)) return `The ${running.get(e.id)!.stage} stage is working.`;
-  const prev = STAGES[idx(stage) - 1];
+  if (!stagesOf(e).includes(stage)) return 'This series doesn’t have that stage.';
+  const prev = prevStage(e, stage);
   if (!prev) return '';
   if (stage === 'review' && e.render.parts.every((p) => p.picked !== null)) return '';
   if (e.stages[prev].status !== 'done') return `Finish the ${prev} stage first.`;
@@ -82,7 +87,8 @@ export async function start(id: string, stage: StageId, opts: Record<string, any
       try { patch(id, (x) => { const st = x.stages[stage]; st.status = 'failed'; st.error = m; st.endedAt = now(); delete st.progress; }); log(id, stage, 'error', m); tell(id, stage, 'failed'); } catch { /* the episode was deleted */ }
       return;
     } finally { running.delete(id); }
-    try { if (done) finish(id, stage); else needYou(id, stage); } catch { /* deleted */ }
+    // A series with its own gates stops at each of them, even where the step itself would go on (Leo's have none: each step decides).
+    try { if (done && !gated(stage)) finish(id, stage); else needYou(id, stage); } catch { /* deleted */ }
   })();
 }
 /** Work that isn't a step's own run (scheduling) holds the episode the same way: nothing else changes it meanwhile. */
@@ -99,7 +105,7 @@ export function stop(id: string): boolean { const r = running.get(id); if (!r) r
 // breakouts.md: what the series' own numbers say makes an episode travel (hook shape, payback); a series without one skips it
 const RULES = () => ['foundation.md', 'characters.md', 'rules.md', 'breakouts.md'].map((f) => seriesText(f)).filter(Boolean).join('\n\n---\n\n');
 const pastList = () => series().history.map((h) => `Ep ${h.num} “${h.title}”: ${h.trade}; AI Employee ${h.aiEmployee}; cast ${h.cast.join(', ')}; hook: ${h.hook.join(' / ')}`).join('\n');
-const HEAD = () => `You are the head writer of the cartoon reel series “${series().name}” (${series().handle}). You write for US small-business owners. The series bible below is binding; where it disagrees with your instinct, the bible wins. Never invent abilities for an AI Employee: it only does what a texting or Telegram assistant really can (text the shop's own customers, read a list the owner gave it, answer from it, remind, sort, report), and the owner approves anything risky. Original characters only, no real people, no brands.\n\n# SERIES BIBLE\n${RULES()}`;
+const HEAD = () => `You are the head writer of the cartoon reel series “${series().name}” (${series().handle}). ${audience()} The series bible below is binding; where it disagrees with your instinct, the bible wins. Never invent abilities for an AI Employee: it only does what a texting or Telegram assistant really can (text the shop's own customers, read a list the owner gave it, answer from it, remind, sort, report), and the owner approves anything risky. Original characters only, no real people, no brands.\n\n# SERIES BIBLE\n${RULES()}`;
 
 async function runStory(id: string, signal: AbortSignal): Promise<boolean> {
   const e = getEpisode(id)!, F = formula();
@@ -109,8 +115,21 @@ async function runStory(id: string, signal: AbortSignal): Promise<boolean> {
   const mine = listEpisodes(ownerOf(id)!).filter((x) => x.id !== id && x.script).map((x) => `Ep ${x.num} “${x.title}”: ${x.script!.trade}; AI Employee ${x.script!.aiEmployee.name}`).join('\n');
   const r = await askJson<{ options: StoryOption[] }>({
     instructions: HEAD(), signal, onTry: (n) => n > 1 && say(id, 'story', 'Improving the stories'),
-    prompt: `Propose FOUR different stories for Episode ${e.num}. Different trades, different AI Employees. Prefer a new trade and an AI Employee the series has not shown; a returning owner is fine for one option.\nEarlier episodes (never repeat a trade+AI Employee pair, a hook or a joke):\n${pastList()}\n${mine}\n\nHook style wanted: ${e.story.hookStyle || 'any that fits; vary from the last two episodes'}.\n${e.story.brief ? `The owner's own idea, which at least the first option must follow: ${e.story.brief}\n` : ''}Today is ${new Date().toISOString().slice(0, 10)}; use the season or a US holiday when it helps.\n\n${F.storyEach}\nJSON: {"options":[{"title","who","trade","aiEmployee","problem","hookSpeaker","hookLine","secondSpeaker","secondLine","unexpected","why"} x4]}`,
-    check: (v) => { const o = v?.options; const p: string[] = []; if (!Array.isArray(o) || o.length !== 4) return ['options must be exactly four']; o.forEach((x, i) => { const n = String(x.hookLine ?? '').split(/\s+/).length; if (n < 5 || n > 10) p.push(`option ${i + 1}: hookLine has ${n} words, needs 5 to 10`); if (/\d/.test(`${x.hookLine}${x.secondLine}`)) p.push(`option ${i + 1}: spell numbers out`); if (!x.title || !x.who || !x.aiEmployee || !x.unexpected) p.push(`option ${i + 1}: every field is needed`); }); return p; },
+    prompt: `Propose FOUR different stories for Episode ${e.num}. Different trades, different AI Employees. Prefer a new trade and an AI Employee the series has not shown; a returning owner is fine for one option.\nEarlier episodes (never repeat a trade+AI Employee pair, a hook or a joke):\n${pastList()}\n${mine}\n\nHook style wanted: ${e.story.hookStyle || 'any that fits; vary from the last two episodes'}.\n${e.story.brief ? `The owner's own idea, which at least the first option must follow: ${e.story.brief}\n` : ''}Today is ${new Date().toISOString().slice(0, 10)}; use the season or a ${isEnglish() ? 'US holiday' : 'festival'} when it helps.\n\n${F.storyEach}\nJSON: {"options":[{"title","who","trade","aiEmployee","problem","hookSpeaker","hookLine","secondSpeaker","secondLine","unexpected","why"${F.formats ? `,"kind" ("work" or "family"),"format" (${Object.keys(F.formats).join(', ')}),"box" (its 3x3 box)` : ''}} x4]}`,
+    check: (v) => {
+      const o = v?.options; const p: string[] = []; if (!Array.isArray(o) || o.length !== 4) return ['options must be exactly four'];
+      o.forEach((x, i) => {
+        // A series with formats: a wordless one (no closer) has no hook line to count; each option says work or family.
+        const fmt = F.formats?.[String(x.format ?? '')], talks = !F.formats || fmt?.closer !== false || !!String(x.hookLine ?? '').trim();
+        const n = String(x.hookLine ?? '').split(/\s+/).filter(Boolean).length;
+        if (talks && (n < 5 || n > 10)) p.push(`option ${i + 1}: hookLine has ${n} words, needs 5 to 10`);
+        if (/\d/.test(`${x.hookLine}${x.secondLine}`)) p.push(`option ${i + 1}: spell numbers out`);
+        if (!x.title || !x.who || (!F.formats && !x.aiEmployee) || !x.unexpected) p.push(`option ${i + 1}: every field is needed`);
+        if (F.formats && !fmt) p.push(`option ${i + 1}: format must be one of ${Object.keys(F.formats).join(', ')}`);
+        if (F.formats && hasPlatformRule() && !['work', 'family'].includes(String(x.kind))) p.push(`option ${i + 1}: kind must be "work" or "family"`);
+      });
+      return p;
+    },
   });
   patch(id, (x) => { x.story.options = r.options; x.story.picked = null; });
   return false;
@@ -135,7 +154,7 @@ async function runScript(id: string, signal: AbortSignal, opts: Record<string, a
   say(id, 'script', 'Checking what people search for');
   const seeds = [`${p.trade} ${p.problem.split(/\s+/).slice(0, 3).join(' ')}`, p.trade, `${p.trade} marketing`, `${p.aiEmployee} ${p.trade}`, p.problem.split(/\s+/).slice(0, 4).join(' ')].map((x) => x.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim());
   const sug: string[] = [];
-  for (const q of [...new Set(seeds)].filter(Boolean)) for (const yt of [false, true]) { const l = await autocomplete(q, yt); if (l.length) sug.push(`${yt ? 'YouTube' : 'Google'} “${q}”: ${l.join(' | ')}`); }
+  for (const q of [...new Set(seeds)].filter(Boolean)) for (const yt of [false, true]) { const l = await autocomplete(q, yt, searchLocale(sr)); if (l.length) sug.push(`${yt ? 'YouTube' : 'Google'} “${q}”: ${l.join(' | ')}`); }
   const prior = e.script && opts.note ? e.script : null;
   const voices = sr.voices.map((v) => `${v.id}: ${v.name} (${v.note})`).join('\n');
   const seriesCast = sr.cast.map((c) => `${c.key}: ${c.name}, ${c.about}`).join('\n');
@@ -756,7 +775,7 @@ async function runPackage(id: string, signal: AbortSignal): Promise<boolean> {
     keywords: [kw.primary, kw.ownerSide, ...kw.secondary, 'AI Employee (AI Agent)', 'AI for small business'].filter(Boolean), facebookTags: tags, youtubeTitle: clean(kw.youtubeTitle),
     youtubeDescription: clean(`${s.caption.line1} ${s.caption.story}\n\n${s.tip}\n\nThis episode covers ${list([kw.primary, kw.ownerSide, ...kw.secondary])}.\n\n${sr.name}, Episode ${e.num}. ${F.youtube[0]}\n\n${F.youtube[1]} ${sr.courseLine.replace(/is in my bio/i, 'is linked on my channel')}\n${sr.youtubeLink}\n\n${F.youtube[2]}\n\n${F.youtube[3]} #${s.trade.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24)}`),
     youtubeTags: [...new Set([kw.primary, kw.ownerSide, ...kw.secondary, 'AI Employee', 'AI agent', 'AI for small business', sr.name, s.trade])].filter(Boolean), keywordPlaces: places,
-    slot: e.pack?.slot ?? free?.at ?? null, platforms: e.pack?.platforms ?? series().platforms ?? ['instagram', 'facebook', 'youtube', 'whatsapp'], checks: [], folder: null,
+    slot: e.pack?.slot ?? free?.at ?? null, platforms: e.pack?.platforms ?? platformsFor(e.kind), checks: [], folder: null,
     whatsapp: clean(`${s.caption.line1.trim()} ${before.join(' ')} ${F.whatsappEnd}`.replace(/\s+/g, ' ')),
     youtubeComment: clean(`${sr.commentBase.replace(/is in my bio/i, 'is linked on my channel')} ${s.question}`),
   };
@@ -803,7 +822,7 @@ export function approve(id: string, stage: StageId, b: Record<string, any>) {
       const own = String(b.custom ?? '').trim();
       const pick: StoryOption | undefined = own ? { title: own.slice(0, 60), who: '', trade: '', aiEmployee: '', problem: own.slice(0, 1200), hookSpeaker: '', hookLine: '', secondSpeaker: '', secondLine: '', unexpected: '', why: 'The owner’s own story' } : e.story.options[Number(b.pick)];
       if (!pick) throw new ReelError('Pick one of the stories, or write your own.');
-      patch(id, (x) => { x.story.picked = pick; x.title = pick.title; cascade(x, 'story'); });
+      patch(id, (x) => { x.story.picked = pick; x.title = pick.title; if (pick.kind === 'work' || pick.kind === 'family') x.kind = pick.kind; cascade(x, 'story'); });
       return finish(id, 'story', words || `Story: ${pick.title}`);
     }
     case 'script': {
@@ -831,6 +850,9 @@ export function approve(id: string, stage: StageId, b: Record<string, any>) {
       return finish(id, 'storyboard', words || `Storyboard approved; render both parts for up to $${q.toFixed(2)}`);
     }
     case 'review': return finish(id, 'review', words || 'Both parts approved');
+    // Stages a series gates that decide nothing but the owner's look (formula.json "gates")
+    case 'screens': return finish(id, 'screens', words || 'Screens approved');
+    case 'lipsync': return finish(id, 'lipsync', words || 'Lip sync approved');
     case 'edit': {
       const bad = musts(e.edit.checks);
       if (e.edit.studioSig && studioReady() && currentSig(e) !== e.edit.studioSig && !b.anyway) throw new ReelError('The editor has changes that aren’t in this cut yet. Make the cut again first.');
@@ -981,7 +1003,7 @@ export function resumeReels() {
 }
 function resumeOne(e: Episode) {
   {
-    const s = STAGES.find((x) => e.stages[x].status === 'running');
+    const s = stagesOf(e).find((x) => e.stages[x].status === 'running');
     if (!s) return;
     if (s === 'schedule') {
       patch(e.id, (x) => { x.stages.schedule.status = 'needs_you'; delete x.stages.schedule.progress; for (const [k, r] of Object.entries(x.schedule.results)) if (r.status === 'asked') x.schedule.results[k] = { status: 'failed', at: now(), note: 'HeyZubi restarted while this was being scheduled. Say “schedule” again: what is scheduled already is found and not done twice.' }; });

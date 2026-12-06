@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, Archive, ArrowLeft, BadgeCheck, CalendarClock, Captions, Check as CheckIcon, Clock, Ellipsis, FileText, Film, Hand, ImageIcon, LayoutGrid, LayoutTemplate, Lightbulb, ListChecks, Loader2, MessageSquare, Minus, MonitorSmartphone, PanelRightClose, PenLine, PictureInPicture2, Pin, Play, Receipt, Scissors, Square, Trash2, Users, X } from 'lucide-react';
-import { epFileUrl, say, socialApi, waitingSaid, STAGE_INFO, STAGES, usd, type Episode, type Home, type Slot, type StageId, type StageStatus, type Version } from '../../lib/socialApi';
+import { epFileUrl, say, socialApi, waitingSaid, STAGE_INFO, stagesOf, usd, type Episode, type Home, type Slot, type StageId, type StageStatus, type Version } from '../../lib/socialApi';
 import { lsGet, lsSet } from '../../lib/storage';
 import { AgentChat } from './AgentChat';
 import { blocksOf, EditorBoard, StoryboardBoard, shotLabel, type PlayAt } from './Boards';
@@ -12,7 +12,7 @@ import '../../styles/social-work.css';
  * One episode's workspace: the script, the storyboard and the editor as sections, the stages behind "Steps", and floating
  * windows for the video, the session with the agent, and every new render as it arrives.
  */
-export const ICONS: Record<StageId, typeof Film> = { story: Lightbulb, script: PenLine, cast: Users, screens: MonitorSmartphone, storyboard: LayoutTemplate, render: Film, review: BadgeCheck, edit: Scissors, cover: ImageIcon, package: Captions, schedule: CalendarClock };
+export const ICONS: Record<StageId, typeof Film> = { story: Lightbulb, script: PenLine, cast: Users, screens: MonitorSmartphone, keyframes: ImageIcon, storyboard: LayoutTemplate, render: Film, review: BadgeCheck, lipsync: BadgeCheck, edit: Scissors, cover: ImageIcon, package: Captions, schedule: CalendarClock };
 export const WORD: Record<StageStatus, string> = { idle: 'Not yet', ready: 'Ready', running: 'Working', needs_you: 'Needs you', done: 'Done', failed: 'Stopped', stale: 'Out of date' };
 const when = (t: number) => new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 export type Act = (fn: () => Promise<unknown>, follow?: boolean) => Promise<void>;
@@ -179,7 +179,7 @@ export function EpisodePage({ id, keys, onBack, onKeys, hookTypes }: { id: strin
   const [fresh, seenFresh] = useFresh(ep);
   const current = useMemo<StageId>(() => {
     if (!ep) return 'story';
-    for (const s of ['running', 'needs_you', 'failed', 'stale', 'ready'] as StageStatus[]) { const k = STAGES.find((x) => ep.stages[x].status === s); if (k) return k; }
+    for (const s of ['running', 'needs_you', 'failed', 'stale', 'ready'] as StageStatus[]) { const k = stagesOf(ep).find((x) => ep.stages[x].status === s); if (k) return k; }
     return 'schedule';
   }, [ep]);
   const onRect = useCallback((k: string, r: Rect | null) => setRects((x) => (x[k] === r ? x : { ...x, [k]: r })), []);
@@ -213,7 +213,7 @@ export function EpisodePage({ id, keys, onBack, onKeys, hookTypes }: { id: strin
         <button type="button" className="icon-btn" onClick={onBack} aria-label="All episodes" title="All episodes"><ArrowLeft size={16} /></button>
         <div className="wk__name"><b>{ep.title}</b><small>Episode {ep.num}</small></div>
         <nav className="wk__steps" aria-label="Stages">
-          {STAGES.map((k, i) => { const s = ep.stages[k].status; return <button key={k} type="button" className={`is-${s}${k === current ? ' is-now' : ''}${v === 'steps' && k === stage ? ' is-open' : ''}`} title={`${i + 1}. ${STAGE_INFO[k].name}: ${WORD[s].toLowerCase()}`} aria-label={`${STAGE_INFO[k].name}: ${WORD[s]}`} onClick={() => { setPick(k); setView('steps'); }}><i>{s === 'running' ? <Loader2 size={11} className="spin" aria-hidden /> : s === 'done' ? <CheckIcon size={11} aria-hidden /> : s === 'needs_you' ? <Hand size={11} aria-hidden /> : s === 'failed' ? <AlertTriangle size={11} aria-hidden /> : null}</i>{k === current && <b>{STAGE_INFO[k].name}</b>}</button>; })}
+          {stagesOf(ep).map((k, i) => { const s = ep.stages[k].status; return <button key={k} type="button" className={`is-${s}${k === current ? ' is-now' : ''}${v === 'steps' && k === stage ? ' is-open' : ''}`} title={`${i + 1}. ${STAGE_INFO[k].name}: ${WORD[s].toLowerCase()}`} aria-label={`${STAGE_INFO[k].name}: ${WORD[s]}`} onClick={() => { setPick(k); setView('steps'); }}><i>{s === 'running' ? <Loader2 size={11} className="spin" aria-hidden /> : s === 'done' ? <CheckIcon size={11} aria-hidden /> : s === 'needs_you' ? <Hand size={11} aria-hidden /> : s === 'failed' ? <AlertTriangle size={11} aria-hidden /> : null}</i>{k === current && <b>{STAGE_INFO[k].name}</b>}</button>; })}
         </nav>
         <span className="wk__sp" />
         <span className="smoney" title="Spent of what you approved"><span><b>{usd(ep.spent)}</b> {ep.capUsd ? `of ${usd(ep.capUsd)}` : 'spent'}</span>{ep.capUsd > 0 && <i><em style={{ width: `${pct}%` }} /></i>}</span>

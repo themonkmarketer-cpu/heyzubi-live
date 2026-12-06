@@ -2,6 +2,7 @@
 // applied by hand. "must" stops an approval; "should" is shown and can be accepted.
 import type { Check, Episode, Script, Shot } from './types.js';
 import { formula, type PastEpisode, type Series } from './store.js';
+import { isEnglish, platformsFor } from './profile.js';
 
 const words = (s: string) => s.replace(/[“”"]/g, '').trim().split(/\s+/).filter(Boolean);
 const norm = (s: string) => s.toLowerCase().replace(/[’']/g, "'").replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -99,10 +100,13 @@ export function packChecks(ep: Episode, sr: Series): Check[] {
   const p = ep.pack!;
   const out: Check[] = [];
   const add = (id: string, label: string, ok: boolean, level: 'must' | 'should', detail = '') => out.push({ id, label, ok, level, ...(detail ? { detail } : {}) });
+  if (!isEnglish(sr)) return seriesPackChecks(ep, sr);
   const kw = (ep.script?.keywords.primary ?? '').toLowerCase();
   add('line1', 'Caption line 1 asks the search phrase as a question', /\?/.test(p.instagram.split('\n')[0]) && norm(p.instagram.split('\n')[0]).includes(norm(kw)), 'should', p.instagram.split('\n')[0].slice(0, 120));
   add('tags', `Ends with ${sr.hashtags} and no other hashtags`, p.instagram.trim().endsWith(sr.hashtags) && (p.instagram.match(/#\w+/g) ?? []).length === sr.hashtags.split(/\s+/).length, 'must');
-  add('bio', 'Instagram says “in my bio”, Facebook says “linked on my Page”', /in my bio/i.test(p.instagram) && /linked on my page/i.test(p.facebook) && !/in my bio/i.test(p.facebook), 'must');
+  // Facebook's own wording is checked only when the episode goes to the Page (Leo has none from 3 Dec 2026).
+  if (p.platforms.includes('facebook')) add('bio', 'Instagram says “in my bio”, Facebook says “linked on my Page”', /in my bio/i.test(p.instagram) && /linked on my page/i.test(p.facebook) && !/in my bio/i.test(p.facebook), 'must');
+  else add('bio', 'Instagram says “in my bio”', /in my bio/i.test(p.instagram), 'must');
   add('aie', 'Names the fix as “AI Employee (AI Agent)” and says AI for small business', /AI Employee \(AI Agent\)/.test(p.instagram) && /AI for small business/i.test(p.instagram), 'must');
   add('affil', 'No affiliate disclosure comment', !/(affiliate|commission)/i.test(p.commentInstagram + p.commentFacebook), 'must');
   add('dash', 'No em dashes', !/—/.test(p.instagram + p.facebook + p.commentInstagram + p.youtubeTitle), 'must');
@@ -112,6 +116,28 @@ export function packChecks(ep: Episode, sr: Series): Check[] {
   add('ai', 'One of your AI Employees really does this (you confirmed)', ep.aiConfirmed === 'yes', 'should');
   if (p.platforms.includes('whatsapp')) add('wa', 'WhatsApp line: short, one paragraph', !!p.whatsapp && p.whatsapp.length <= 300 && !p.whatsapp.includes('\n'), 'should', `${(p.whatsapp ?? '').length}`);
   add('share', 'One specific “Send this to the … who …” line', /Send this to the /i.test(p.instagram), 'should');
+  return out;
+}
+
+/**
+ * A series in another language (Bohratoons, Hinglish): its own closing line and hashtags, the copy rules every public
+ * text keeps (no em dashes, never "sample" or "demo"), and each platform's own text only where the episode goes.
+ */
+function seriesPackChecks(ep: Episode, sr: Series): Check[] {
+  const p = ep.pack!, F = formula(), all = [p.instagram, p.commentInstagram, p.whatsapp ?? '', p.altText].join(' ');
+  const out: Check[] = [];
+  const put = (id: string, label: string, ok: boolean, level: 'must' | 'should', detail = '') => out.push({ id, label, ok, level, ...(detail ? { detail } : {}) });
+  if (sr.hashtags) put('tags', `Ends with ${sr.hashtags} and no other hashtags`, p.instagram.trim().endsWith(sr.hashtags) && (p.instagram.match(/#\w+/g) ?? []).length === sr.hashtags.split(/\s+/).length, 'must');
+  if (F.captionEnd) put('end', 'Says what the series is about (formula.json captionEnd)', p.instagram.includes(F.captionEnd.slice(0, 40)), 'should');
+  put('bio', 'Instagram says the link is in the bio', /\bbio\b/i.test(p.instagram), 'must');
+  put('dash', 'No em dashes', !/—/.test(all), 'must');
+  put('words', 'Never “sample” or “demo” in public copy', !/\b(sample|demo)s?\b/i.test(all), 'must');
+  put('affil', 'No affiliate disclosure comment', !/(affiliate|commission)/i.test(p.commentInstagram), 'must');
+  put('income', 'No income claim', !/\b(get rich|make \$|earn \$|passive income)\b/i.test(p.instagram), 'must');
+  if (p.platforms.includes('facebook')) put('fb', 'Facebook says “linked on my Page”', /linked on my page/i.test(p.facebook) && !/in my bio/i.test(p.facebook), 'must');
+  if (p.platforms.includes('youtube')) put('yt', 'YouTube title under 60 characters', !!p.youtubeTitle && p.youtubeTitle.length <= 60, 'should', `${p.youtubeTitle.length}`);
+  if (p.platforms.includes('whatsapp')) put('wa', 'WhatsApp line: short, one paragraph', !!p.whatsapp && p.whatsapp.length <= 300 && !p.whatsapp.includes('\n'), 'should', `${(p.whatsapp ?? '').length}`);
+  if (ep.kind) put('kind', `A ${ep.kind} episode goes to ${platformsFor(ep.kind, sr).join(' and ')}`, platformsFor(ep.kind, sr).every((k) => p.platforms.includes(k)) && p.platforms.every((k) => platformsFor(ep.kind, sr).includes(k)), 'should', p.platforms.join(', '));
   return out;
 }
 

@@ -15,7 +15,7 @@ import { probe, py } from './media.js';
 import { buildScreens } from './screens.js';
 import { addCover, approve, blocked, changeCut, isRunning, left, mouthCheck, pickVersion, quoteRender, quoteRetake, rebuildPrompts, recheck, retake, revoice, start, stop } from './stages.js';
 import { ensureDir, epFile, events, getEpisode, inSeries, seriesOf, log, ownerOf, patch, ReelError, series, seriesDir, slots, spent } from './store.js';
-import { STAGES, type Episode, type StageId } from './types.js';
+import { STAGES, stagesOf, type Episode, type StageId } from './types.js';
 import { studioReady, studioState } from './studio.js';
 import { askJson } from './writer.js';
 
@@ -98,7 +98,7 @@ function shownTake(e: Episode, part: number, n: number): string {
 function state(e: Episode): string {
   const s = e.script, out: string[] = [];
   out.push(`EPISODE ${e.num} “${e.title}”. Spent ${usd(spent(e))} of ${usd(e.capUsd)}; ${usd(left(e))} left. Runs by itself: ${e.auto ? 'on' : 'off'}. Renders on ${e.render.provider}. AI Employee confirmed by the owner: ${e.aiConfirmed ?? 'not asked'}.`);
-  out.push(`STAGES: ${STAGES.map((k) => `${k}=${e.stages[k].status}${e.stages[k].progress ? ` (${e.stages[k].progress})` : ''}${e.stages[k].error ? ` ERROR: ${e.stages[k].error}` : ''}`).join('; ')}`);
+  out.push(`STAGES: ${stagesOf(e).map((k) => `${k}=${e.stages[k].status}${e.stages[k].progress ? ` (${e.stages[k].progress})` : ''}${e.stages[k].error ? ` ERROR: ${e.stages[k].error}` : ''}`).join('; ')}`);
   if (e.notes?.length) out.push(`THE OWNER'S STANDING NOTES FOR THIS EPISODE: ${e.notes.map((n) => `- ${n}`).join(' ')}`);
   if (!s) { out.push(`STORY OPTIONS: ${JSON.stringify(e.story.options.map((o) => [o.title, o.trade, o.hookLine]))}. No script yet.`); return out.join('\n'); }
   out.push(`STORY: ${s.logline || e.story.picked?.problem || ''} Trade: ${s.trade}. AI Employee: ${s.aiEmployee.name}: ${s.aiEmployee.howItWorks} Tip: ${s.tip} Place: ${s.location}`);
@@ -534,7 +534,7 @@ export async function decide(id: string, msg: number, i: number, yes: boolean): 
       await start(id, 'cast', { key: p.args.key, what: p.args.what });
       break;
     case 'approve': approve(id, p.args.stage, { words: `${p.label} (session window)` }); break;
-    case 'reopen': patch(id, (x) => { const s = p.args.stage as StageId; if (x.stages[s].status !== 'done') throw new ReelError('That stage isn’t finished.'); x.stages[s].status = 'needs_you'; delete x.stages[s].approvedAt; delete x.stages[s].approval; for (const t of STAGES.slice(STAGES.indexOf(s) + 1)) if (['done', 'needs_you'].includes(x.stages[t].status)) x.stages[t].status = 'stale'; else if (x.stages[t].status === 'ready') x.stages[t].status = 'idle'; }); log(id, p.args.stage, 'change', 'Opened again (session window)'); break;
+    case 'reopen': patch(id, (x) => { const s = p.args.stage as StageId; if (x.stages[s].status !== 'done') throw new ReelError('That stage isn’t finished.'); x.stages[s].status = 'needs_you'; delete x.stages[s].approvedAt; delete x.stages[s].approval; for (const t of stagesOf(x).slice(stagesOf(x).indexOf(s) + 1)) if (['done', 'needs_you'].includes(x.stages[t].status)) x.stages[t].status = 'stale'; else if (x.stages[t].status === 'ready') x.stages[t].status = 'idle'; }); log(id, p.args.stage, 'change', 'Opened again (session window)'); break;
     case 'rewrite': await start(id, 'script', { note: p.args.note }); break;
     case 'run': await start(id, p.args.stage); break;
   }
@@ -556,11 +556,12 @@ export function tidyLooks(e: Episode) {
 export type AutoTab = 'story' | 'script' | 'cast' | 'screens' | 'storyboard' | 'render' | 'cover' | 'schedule';
 export const AUTO_TABS: AutoTab[] = ['story', 'script', 'cast', 'screens', 'storyboard', 'render', 'cover', 'schedule'];
 const AUTO_NAME: Record<AutoTab, string> = { story: 'Story', script: 'Script', cast: 'Cast', screens: 'Screens', storyboard: 'Storyboard', render: 'Render', cover: 'Cover', schedule: 'Schedule' };
-const TAB_OF: Record<StageId, number> = { story: 0, script: 1, cast: 2, screens: 3, storyboard: 4, render: 5, review: 5, edit: 5, cover: 6, package: 6, schedule: 7 };
+// keyframes sit on the Storyboard tab and the lip sync on the Render tab (a series that has them; Leo's don't).
+const TAB_OF: Record<StageId, number> = { story: 0, script: 1, cast: 2, screens: 3, keyframes: 4, storyboard: 4, render: 5, review: 5, lipsync: 5, edit: 5, cover: 6, package: 6, schedule: 7 };
 /** The step each answer sets going. */
-const LEADS: Record<string, number> = { story: 1, script: 2, cast: 3, storyboard: 5, cut: 6, cover: 6, captions: 7, schedule: 7 };
-const GATE_STAGE: Record<string, StageId> = { story: 'story', script: 'script', cast: 'cast', storyboard: 'storyboard', cut: 'edit', cover: 'cover', captions: 'package', schedule: 'schedule' };
-const STAGE_NAME: Partial<Record<StageId, string>> = { review: 'The check of the parts', edit: 'The cut', package: 'Captions' };
+const LEADS: Record<string, number> = { story: 1, script: 2, cast: 3, storyboard: 5, cut: 6, cover: 6, captions: 7, schedule: 7, screens: 4, keyframes: 5, part: 5, lipsync: 5 };
+const GATE_STAGE: Record<string, StageId> = { story: 'story', script: 'script', cast: 'cast', storyboard: 'storyboard', cut: 'edit', cover: 'cover', captions: 'package', schedule: 'schedule', screens: 'screens', keyframes: 'keyframes', part: 'render', lipsync: 'lipsync' };
+const STAGE_NAME: Partial<Record<StageId, string>> = { review: 'The check of the parts', edit: 'The cut', package: 'Captions', keyframes: 'Keyframes', lipsync: 'Lip sync' };
 const autoStageName = (s: StageId) => STAGE_NAME[s] ?? AUTO_NAME[AUTO_TABS[TAB_OF[s]]];
 const autoSay = (id: string, m: string, o: { step?: boolean; error?: boolean } = {}) => add(id, thread(id), 'agent', `**Autopilot:** ${m}`, o);
 function autoEnd(id: string, why: string, error = false) {
@@ -697,7 +698,7 @@ export async function startAutopilot(id: string, o: { from: string; to: string; 
   ensureAsk(id);
   const e = getEpisode(id)!, run = isRunning(id) as StageId | null;
   const g = (openAsks(id)[0] ?? []).find((x) => GATES.includes(x.ask.kind as any));
-  const first = STAGES.find((s) => e.stages[s].status !== 'done');
+  const first = stagesOf(e).find((s) => e.stages[s].status !== 'done');
   if (!first && !g) throw new ReelError('Every step of this episode is done already.');
   const at = g ? (g.ask.kind === 'again' ? TAB_OF[g.ask.args.stage as StageId] : LEADS[g.ask.kind]) : TAB_OF[run ?? first!];
   if (at < f) throw new ReelError(`${AUTO_NAME[AUTO_TABS[at]]} isn’t done yet, so the autopilot can’t start at ${AUTO_NAME[o.from as AutoTab]}. Start it at ${AUTO_NAME[AUTO_TABS[at]]}, or finish that first.`);

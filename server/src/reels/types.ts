@@ -1,8 +1,13 @@
 // Reels Factory: one cartoon reel (an episode) and the stages it goes through. The stages, their order, the gates
 // and the rules are the ones the series was made with by hand; docs in the series' private folder (see store.ts).
 
-export const STAGES = ['story', 'script', 'cast', 'screens', 'storyboard', 'render', 'review', 'edit', 'cover', 'package', 'schedule'] as const;
+/** Every stage any series can have, in pipeline order. A series runs its own list (series.json "stages"); Leo's is LEO_STAGES. */
+export const STAGES = ['story', 'script', 'cast', 'screens', 'keyframes', 'storyboard', 'render', 'review', 'lipsync', 'edit', 'cover', 'package', 'schedule'] as const;
 export type StageId = (typeof STAGES)[number];
+/** Leo's 24-Hour Fix, and every episode made before a series could choose its own stages. */
+export const LEO_STAGES: StageId[] = ['story', 'script', 'cast', 'screens', 'storyboard', 'render', 'review', 'edit', 'cover', 'package', 'schedule'];
+/** The stages this episode runs, in order (fixed when it was made). */
+export const stagesOf = (e: { stageList?: StageId[] }): StageId[] => (e.stageList?.length ? e.stageList : LEO_STAGES);
 
 /**
  * idle: something before it isn't finished · ready: can run · running · needs_you: waiting for the owner's decision ·
@@ -21,7 +26,9 @@ export interface StageState {
   approval?: string;
 }
 
-export interface StoryOption { title: string; who: string; trade: string; aiEmployee: string; problem: string; hookSpeaker: string; hookLine: string; secondSpeaker: string; secondLine: string; unexpected: string; why: string }
+export interface StoryOption { title: string; who: string; trade: string; aiEmployee: string; problem: string; hookSpeaker: string; hookLine: string; secondSpeaker: string; secondLine: string; unexpected: string; why: string;
+  /** A series with a platform rule (Bohratoons): work goes to Instagram and WhatsApp, family to Instagram only. */ kind?: EpisodeKind; /** The series' format id (F1, F2, F3) and its 3x3 box. */ format?: string; box?: string }
+export type EpisodeKind = 'work' | 'family';
 
 export interface Shot {
   n: number; start: number; end: number;
@@ -35,6 +42,10 @@ export interface Shot {
   screen?: string;
   clock?: string;
   sound?: string;
+  /** The line as the voice engine reads it (Devanagari for a Hinglish series, with [emotion tags] where the voice allows them). */
+  tts?: string;
+  /** The keyframe this shot is staged from ("k1"). */
+  scene?: string;
 }
 export interface PartScript { light: string; audio: string; props: string; time: string; shots: Shot[] }
 
@@ -47,7 +58,7 @@ export interface CastMember {
   lookalike?: string;
   /** What the picture still gets wrong against its own lock (a beard where it says clean-shaven), after one redrawing. */
   offLock?: string;
-  voice?: { voiceId: string; voiceName: string; stability: number; similarity: number; sample: string };
+  voice?: { voiceId: string; voiceName: string; stability: number; similarity: number; sample: string; engine?: VoiceEngine; model?: string; speed?: number; pace?: number; tags?: boolean; languageCode?: string };
   parts: number[];
   /** Filled while making it. */
   image?: string; imageAsset?: string; voiceFile?: string; voiceAsset?: string; voiceSeconds?: number; imageUsd?: number; approved?: boolean; task?: string; /** Who that picture job went to. */ taskBy?: 'topview' | 'kie' | 'higgsfield';
@@ -62,7 +73,14 @@ export interface Script {
   screens: Record<string, any>;
   caption: { line1: string; story: string };
   question: string; altText: string;
+  /** A series with a platform rule: work or family (picked with the story, changeable here). */
+  kind?: EpisodeKind; format?: string;
+  /** One keyframe still per scene (series with a keyframes stage). */
+  scenes?: Scene[];
 }
+export type VoiceEngine = 'elevenlabs' | 'sarvam';
+/** A keyframe: where everyone is, the set state, what is happening; the shots that use it say scene: id. */
+export interface Scene { id: string; name: string; part: number; picture: string; cast: string[] }
 
 export interface Check { id: string; label: string; ok: boolean; level: 'must' | 'should'; detail?: string }
 
@@ -80,6 +98,16 @@ export interface LedgerRow { at: number; what: string; provider: string; model?:
 export interface Episode {
   /** The series it belongs to; none = Leo's 24-Hour Fix (every episode made before there were more). */
   series?: string;
+  /** The stages it runs, from its series when it was made; none = Leo's (LEO_STAGES). */
+  stageList?: StageId[];
+  /** Work or family, for a series with a platform rule: it decides where the episode goes. */
+  kind?: EpisodeKind;
+  /** Every spoken line recorded on its own (series that record lines at the cast stage). */
+  lines?: LineTake[];
+  /** The keyframe stills, one per scene (series with a keyframes stage). */
+  keyframes?: Keyframe[];
+  /** The lip sync of each speaking shot (series with a lipsync stage). */
+  lipsync?: { shots: LipShot[]; parts?: string[] };
   /** Autopilot: inside this range of steps Zubi answers every question itself, and stops only at the end or at a blocker. */
   autopilot?: { on: boolean; from: string; to: string; dry: boolean; startedAt: number; endedAt?: number; result?: string; tries: Record<string, number>; scheduled?: boolean };
   /** The posting slot the owner picked ("2026-12-05T05:30", IST), kept before the captions exist; the autopilot waits at the captions until there is one. */
@@ -99,7 +127,7 @@ export interface Episode {
   cast: CastMember[];
   screens: { id: string; kind: string; title: string; png: string; html: string }[];
   storyboard: { prompts: string[]; chars: number[]; checks: Check[]; refs: { images: string[]; audio: string[]; video: string }[]; quoteUsd: number | null; usualUsd?: number; quotedAt?: number; refData?: { images: { name: string; asset: string }[]; audio: { name: string; asset: string; seconds: number }[] }[] } | null;
-  render: { parts: { versions: RenderVersion[]; picked: number | null }[]; provider: 'topview' | 'kie' | 'higgsfield'; /** The owner's clip cut from Part 2: the reference video of Part 1. */ lead?: { v: number; key: string; file: string; asset: string; doubt?: string }; probes?: Probe[] };
+  render: { parts: { versions: RenderVersion[]; picked: number | null; /** The owner approved this part (series that approve each part before the next). */ approvedAt?: number }[]; provider: 'topview' | 'kie' | 'higgsfield'; /** The owner's clip cut from Part 2: the reference video of Part 1. */ lead?: { v: number; key: string; file: string; asset: string; doubt?: string }; probes?: Probe[] };
   review: (PartReview | null)[];
   edit: {
     options: { musicDb: number; trimStart: number; trimEnd: number; dropShots: { part: number; shot: number }[]; /** Dark shots lifted a little. */ brighten?: { part: number; shot: number }[]; /** Seconds taken off the start and end of a shot. */ trims?: { part: number; shot: number; in: number; out: number }[]; /** A screen on another shot's device ("part-shot": screen), or "" for none. */ screenOn?: Record<string, string>; screens: Record<string, { on: boolean; f0?: number; f1?: number; motion?: 'track' | 'static' }>; captionFixes: [string, string][] };
@@ -109,5 +137,11 @@ export interface Episode {
   pack: { instagram: string; facebook: string; commentInstagram: string; commentFacebook: string; /** The line for WhatsApp Status, and YouTube's pinned comment. */ whatsapp?: string; youtubeComment?: string; altText: string; keywords: string[]; facebookTags: string[]; youtubeTitle: string; youtubeDescription: string; youtubeTags: string[]; keywordPlaces: string[]; slot: string | null; platforms: string[]; checks: Check[]; folder: string | null } | null;
   schedule: { method: 'heyzubi' | 'zubi' | 'self' | null; results: Record<string, { status: 'asked' | 'scheduled' | 'live' | 'failed'; link?: string; note?: string; at: number; /** WhatsApp Status: HeyZubi posts it at the slot's time. */ due?: string; sending?: boolean }>; askedAt?: number };
 }
+
+/** One recorded line: the best of several takes by how closely Whisper hears the script. */
+export interface LineTake { id: string; part: number; shot: number; speaker: string; text: string; tts: string; file?: string; seconds?: number; score?: number; heard?: string; takes?: number[]; engine?: string; error?: string; at?: number }
+export interface Keyframe { id: string; name: string; part: number; v: number; prompt: string; refs: string[]; state: 'submitted' | 'completed' | 'failed'; task?: string; file?: string; usd?: number; estimate?: number; note?: string; error?: string; at: number }
+/** A speaking shot cut from its part and lip-synced to its recorded line. */
+export interface LipShot { part: number; shot: number; a: number; b: number; line: string; mode: 'lite' | 'basic'; state: 'cut' | 'submitted' | 'completed' | 'failed' | 'skipped'; clip?: string; audio?: string; task?: string; file?: string; usd?: number; estimate?: number; error?: string; tries?: number }
 
 export interface Slot { at: string; label: string; us: string; taken?: string }

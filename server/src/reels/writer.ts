@@ -96,10 +96,10 @@ export async function askJson<T>(o: { instructions: string; prompt: string; imag
 }
 
 /** What people type: Google's and YouTube's own autocomplete (US). Returns [] when it can't be reached. */
-export async function autocomplete(q: string, youtube = false): Promise<string[]> {
+export async function autocomplete(q: string, youtube = false, locale: { hl: string; gl: string } = { hl: 'en', gl: 'us' }): Promise<string[]> {
   try {
     const u = new URL('https://suggestqueries.google.com/complete/search');
-    u.search = new URLSearchParams({ client: 'firefox', hl: 'en', gl: 'us', q, ...(youtube ? { ds: 'yt' } : {}) }).toString();
+    u.search = new URLSearchParams({ client: 'firefox', hl: locale.hl, gl: locale.gl, q, ...(youtube ? { ds: 'yt' } : {}) }).toString();
     const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
     const j = (await r.json()) as [string, string[]];
     return Array.isArray(j?.[1]) ? j[1].slice(0, 8).map(String) : [];

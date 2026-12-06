@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Archive, ArrowLeft, Check as CheckIcon, Clapperboard, Download, KeyRound, Loader2, Plus, Rocket, X } from 'lucide-react';
-import { currentShow, epFileUrl, GEN_NAME, setShow, socialApi, STAGE_INFO, STAGES, usd, type Accounts, type Brief, type Gen, type GenState, type Home, type Posting, type Show, type StageId, type StageStatus } from '../../lib/socialApi';
+import { currentShow, epFileUrl, GEN_NAME, setShow, socialApi, STAGE_INFO, stagesOf, usd, type Accounts, type Brief, type Gen, type GenState, type Home, type Posting, type Show, type StageId, type StageStatus } from '../../lib/socialApi';
 import { lsGet, lsSet } from '../../lib/storage';
 import { useStore } from '../../store';
 import { Modal } from '../modals/Modal';
@@ -17,7 +17,7 @@ import '../../styles/social.css';
  * stage carries on when this page is closed.
  */
 const stateOf = (b: Brief): { s: StageStatus; stage: StageId } => {
-  const find = (x: StageStatus) => STAGES.find((k) => b.stages[k] === x);
+  const find = (x: StageStatus) => stagesOf(b).find((k) => b.stages[k] === x);
   for (const x of ['running', 'needs_you', 'failed', 'stale', 'ready'] as StageStatus[]) { const k = find(x); if (k) return { s: x, stage: k }; }
   return { s: 'done', stage: 'schedule' };
 };
@@ -127,7 +127,7 @@ function HomePage({ home, onOpen, onNew, onAuto, onKeys, onSeries, onManage, rel
                     <span className="sep__main">
                       <b>Episode {e.num}: {e.title}</b>
                       <small className={`spill is-${st.s}`}>{st.s === 'running' ? <Loader2 size={11} className="spin" aria-hidden /> : null}{STAGE_INFO[st.stage].name}: {st.s === 'done' ? 'all done' : WORD[st.s].toLowerCase()}{e.progress ? ` · ${e.progress}` : ''}</small>
-                      <span className="sep__bar" aria-hidden>{STAGES.map((k) => <i key={k} className={`is-${e.stages[k]}`} />)}</span>
+                      <span className="sep__bar" aria-hidden>{stagesOf(e).map((k) => <i key={k} className={`is-${e.stages[k]}`} />)}</span>
                     </span>
                     <span className="sep__side"><span>{usd(e.spent)}{e.cap ? <small> of {usd(e.cap)}</small> : null}</span>{e.slot && <small>{e.slot.replace('T', ' ')} IST</small>}</span>
                   </button>

@@ -8,6 +8,7 @@ import { env } from '../env.js';
 import { hub } from '../lib/hub.js';
 import { newId } from '../lib/ids.js';
 import { STAGES, type Episode, type Slot, type StageId, type StageState } from './types.js';
+import { partsConf, seriesStages } from './profile.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS reel_episodes (
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, num INTEGER NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
@@ -41,7 +42,13 @@ export function ensureDir(f: string) { fs.mkdirSync(path.dirname(f), { recursive
 const readJson = <T>(f: string, fallback: T): T => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) as T; } catch { return fallback; } };
 export const seriesText = (f: string) => { try { return fs.readFileSync(path.join(seriesDir(), f), 'utf8'); } catch { return ''; } };
 
-export interface SeriesCast { key: string; name: string; image: string; imageAsset: string; voice: string; voiceAsset: string; voiceSeconds: number; lock: string; castLine: string; about: string; voiceId?: string; voiceName?: string; stability?: number; similarity?: number }
+export interface SeriesCast { key: string; name: string; image: string; imageAsset: string; voice: string; voiceAsset: string; voiceSeconds: number; lock: string; castLine: string; about: string; voiceId?: string; voiceName?: string; stability?: number; similarity?: number;
+  /** Which engine speaks for them (none = ElevenLabs multilingual v2, as Leo's cast). */ voiceEngine?: 'elevenlabs' | 'sarvam' | ''; voiceModel?: string;
+  /** ElevenLabs speed; Sarvam pace. */ speed?: number; pace?: number;
+  /** [emotion tags] allowed in their lines (eleven_v3 only). */ tags?: boolean; languageCode?: string;
+  /** Other outfit and expression sheets. */ sheets?: string[];
+  /** Heard, never drawn (a voice on a phone). */ voiceOnly?: boolean;
+  /** Never in a family episode. */ workOnly?: boolean }
 export interface SeriesVoice { id: string; name: string; note: string }
 export interface PastEpisode { num: number; title: string; trade: string; aiEmployee: string; lines: string[]; slot: string | null; usd: number | null; status: string; cast: string[]; hook: string[]; cover?: string; links?: Record<string, string>; youtubeAt?: string | null; youtubeTitle?: string; keyword?: string; platforms?: string[]; page?: string; pagePreview?: string }
 export interface Series {
@@ -54,6 +61,26 @@ export interface Series {
   platforms?: string[];
   /** Landing pages of episodes made in HeyZubi, by episode number: the page and a small picture of it (series/pages/…). */
   pages?: Record<string, { url: string; preview?: string }>;
+  // ---- set by a series that isn't made like Leo's (README of its pack); a missing field means Leo's way ----
+  /** "hinglish": scripts in Roman Hinglish with each spoken line also in Devanagari (tts). None: English. */
+  language?: string; languageNote?: string;
+  /** The checker of spoken lines (Leo: small.en, English). */
+  whisper?: { model: string; language: string };
+  /** The series' pronunciation guide (a file in its folder): every spoken line passes it before a voice is paid for. */
+  pronunciation?: string;
+  /** How many parts and how long (Leo: 2 of 30 s); gateEach: each part is approved before the next is rendered. */
+  parts?: { count: number; seconds: [number, number]; gateEach?: boolean };
+  /** The stages this series runs, in order. */
+  stages?: string[];
+  render?: { provider: 'topview' | 'kie' | 'higgsfield'; model?: string; mode?: string; resolution?: string; ratio?: string; imageRefs?: string[]; audioRefs?: string; returnLastFrame?: boolean; creditsPerSecond?: number; useRenderAudio?: boolean };
+  keyframes?: { provider: 'kie'; model: string; resolution?: string; ratio?: string; creditsEach?: number };
+  lipsync?: { provider: 'kie'; model: string; mode?: 'lite' | 'basic'; multiFaceMode?: 'lite' | 'basic'; sceneDetect?: boolean };
+  /** The edit template ("bohratoons") and its numbers. */
+  edit?: string; editStyle?: Record<string, any>;
+  /** Where an episode goes by its kind: work or family. */
+  platformRule?: Record<string, string[]>;
+  /** WhatsApp times around the slot, in minutes. */
+  whatsapp?: { statusOffsetMin?: number; chatsOffsetMin?: number; liveCheckOffsetMin?: number };
 }
 export function series(): Series {
   const s = readJson<Series | null>(path.join(seriesDir(), 'series.json'), null);
@@ -66,6 +93,10 @@ export interface Formula {
   storyEach: string; beats: string; voiceNote: string; castShape: string; clockShape: string; locks: string;
   fixedLines: string[]; mustSay: { label: string; text: string }; closing: { label: string; lines: string[][] }; closerLabel: string;
   hear: [string, string][]; packPrefix: string; turn: string; whatsappEnd: string; captionEnd: string; youtube: string[];
+  /** The stages that stop for the owner; none = Leo's (each stage decides). */
+  gates?: string[]; gateNotes?: Record<string, string>;
+  formats?: Record<string, { name: string; seconds: [number, number]; parts: number; closer: boolean; cta: boolean; platforms: string; beats: string }>;
+  storyOptions?: number; counterShape?: string; platformRule?: Record<string, string[]>;
 }
 export function formula(): Formula {
   const f = readJson<Formula | null>(path.join(seriesDir(), 'formula.json'), null);
@@ -88,13 +119,17 @@ export function setKey(k: KeyName, v: string) {
 
 // ---------- episodes ----------
 const blankStages = () => Object.fromEntries(STAGES.map((s, i) => [s, { status: i === 0 ? 'ready' : 'idle' } as StageState])) as Record<StageId, StageState>;
+/** A stage an older episode never had (keyframes, lipsync) reads as idle: its own list doesn't run it. */
+function fillStages(ep: Episode): Episode { for (const s of STAGES) if (!ep.stages[s]) ep.stages[s] = { status: 'idle' }; return ep; }
 
 export function newEpisode(userId: string, o: { num: number; brief: string; hookStyle: string; capUsd: number }): Episode {
+  // A series made its own way says how in its files (profile.ts); Leo's episodes are made exactly as they always were.
+  const sr = seriesReady() ? series() : null, list = sr ? seriesStages(sr) : undefined, n = sr ? partsConf(sr).count : 2;
   const ep: Episode = {
-    id: newId('reel'), series: currentSeries(), num: o.num, title: `Episode ${o.num}`, createdAt: now(), updatedAt: now(), capUsd: o.capUsd, auto: true,
+    id: newId('reel'), series: currentSeries(), ...(list ? { stageList: list } : {}), num: o.num, title: `Episode ${o.num}`, createdAt: now(), updatedAt: now(), capUsd: o.capUsd, auto: true,
     stages: blankStages(), ledger: [],
     story: { brief: o.brief, hookStyle: o.hookStyle, options: [], picked: null }, script: null, checks: [], cast: [], screens: [], storyboard: null,
-    render: { parts: [{ versions: [], picked: null }, { versions: [], picked: null }], provider: 'topview' }, review: [null, null],
+    render: { parts: Array.from({ length: n }, () => ({ versions: [], picked: null })), provider: sr?.render?.provider ?? 'topview' }, review: Array.from({ length: n }, () => null),
     edit: { options: { musicDb: -11, trimStart: 0, trimEnd: 0, dropShots: [], screens: {}, captionFixes: [] }, final: null, version: 0, checks: [] },
     cover: { candidates: [], picked: null }, pack: null, schedule: { method: null, results: {} },
   };
@@ -103,7 +138,7 @@ export function newEpisode(userId: string, o: { num: number; brief: string; hook
   return ep;
 }
 
-const parse = (r: any): Episode => JSON.parse(r.data);
+const parse = (r: any): Episode => fillStages(JSON.parse(r.data));
 export const ownerOf = (id: string): string | null => (db.prepare('SELECT user_id FROM reel_episodes WHERE id=?').get(id) as any)?.user_id ?? null;
 export function getEpisode(id: string): Episode | null {
   const r = db.prepare('SELECT data FROM reel_episodes WHERE id=?').get(id);

@@ -24,7 +24,7 @@ import { openStudio, putBack, studioReady, studioState } from './studio.js';
 import { addCover, approve, blocked, changeCut, importPart, isRunning, left, pickVersion, quoteRender, quoteRetake, recheck, retake, revoice, shotTime, start, stop } from './stages.js';
 import { allEpisodes, createShow, currentSeries, fillShow, DEFAULT_SERIES, importable, importDir, inSeries, seriesOf, setupOf, showExists, shows, updateShow } from './store.js';
 import { blockSlot, deleteEpisode, epDir, epFile, events, formula, getEpisode, getKey, istToMs, listEpisodes, log, newEpisode, nextNum, ownerOf, patch, ReelError, series, seriesDir, seriesReady, setKey, slotLabel, slots, spent, type KeyName } from './store.js';
-import { STAGES, type Episode, type StageId } from './types.js';
+import { STAGES, stagesOf, type Episode, type StageId } from './types.js';
 
 export const socialApi = new Hono<AuthVars>();
 socialApi.onError((e, c) => {
@@ -53,7 +53,7 @@ const regulars = (): string[] => (seriesReady() ? Object.values(formula().names)
 const pageOf = (num: number) => {
   try { const p = series().pages?.[String(num)]; return p && /^https:\/\//.test(p.url) ? { page: p.url, pagePreview: p.preview ?? null } : { page: '', pagePreview: null }; } catch { return { page: '', pagePreview: null }; }
 };
-const brief = (e: Episode) => ({ ...pageOf(e.num), id: e.id, num: e.num, title: e.title, updatedAt: e.updatedAt, createdAt: e.createdAt, archived: !!e.archived, stages: Object.fromEntries(STAGES.map((s) => [s, e.stages[s].status])), progress: STAGES.map((s) => (e.stages[s].status === 'running' ? e.stages[s].progress : null)).find(Boolean) ?? null, spent: spent(e), cap: e.capUsd, cover: e.cover.picked, slot: e.pack?.slot ?? null, trade: e.script?.trade ?? e.story.picked?.trade ?? '', aiEmployee: e.script?.aiEmployee.name ?? '', keyword: e.script?.keywords.primary ?? '', cast: (e.script?.cast ?? []).map((c) => c.name).filter((n) => !regulars().includes(n)), platforms: e.pack?.platforms ?? [], links: Object.fromEntries(Object.entries(e.schedule.results).filter(([, r]) => r.link).map(([k, r]) => [k, r.link!])), scheduled: e.stages.schedule.status === 'done' });
+const brief = (e: Episode) => ({ ...pageOf(e.num), id: e.id, num: e.num, title: e.title, updatedAt: e.updatedAt, createdAt: e.createdAt, archived: !!e.archived, stageList: stagesOf(e), stages: Object.fromEntries(stagesOf(e).map((s) => [s, e.stages[s].status])), progress: stagesOf(e).map((s) => (e.stages[s].status === 'running' ? e.stages[s].progress : null)).find(Boolean) ?? null, spent: spent(e), cap: e.capUsd, cover: e.cover.picked, slot: e.pack?.slot ?? null, trade: e.script?.trade ?? e.story.picked?.trade ?? '', aiEmployee: e.script?.aiEmployee.name ?? '', keyword: e.script?.keywords.primary ?? '', cast: (e.script?.cast ?? []).map((c) => c.name).filter((n) => !regulars().includes(n)), platforms: e.pack?.platforms ?? [], links: Object.fromEntries(Object.entries(e.schedule.results).filter(([, r]) => r.link).map(([k, r]) => [k, r.link!])), scheduled: e.stages.schedule.status === 'done' });
 const full = (e: Episode) => ({ ...e, spent: spent(e), running: isRunning(e.id), blocked: Object.fromEntries(STAGES.map((s) => [s, blocked(e, s)])), events: events(e.id), studio: studioReady() ? studioState(e) : null });
 
 socialApi.get('/', (c) => {
@@ -157,7 +157,7 @@ socialApi.post('/episodes/:id/stages/:stage/approve', async (c) => { const e = m
 socialApi.post('/episodes/:id/stages/:stage/reopen', async (c) => {
   const e = mine(c), s = stageOf(c);
   if (isRunning(e.id)) throw new ReelError('Wait for the running stage to finish.');
-  patch(e.id, (x) => { if (x.stages[s].status !== 'done') throw new ReelError('That stage isn’t finished.'); x.stages[s].status = 'needs_you'; delete x.stages[s].approvedAt; delete x.stages[s].approval; for (const t of STAGES.slice(STAGES.indexOf(s) + 1)) if (['done', 'needs_you'].includes(x.stages[t].status)) x.stages[t].status = 'stale'; else if (x.stages[t].status === 'ready') x.stages[t].status = 'idle'; });
+  patch(e.id, (x) => { if (x.stages[s].status !== 'done') throw new ReelError('That stage isn’t finished.'); x.stages[s].status = 'needs_you'; delete x.stages[s].approvedAt; delete x.stages[s].approval; for (const t of stagesOf(x).slice(stagesOf(x).indexOf(s) + 1)) if (['done', 'needs_you'].includes(x.stages[t].status)) x.stages[t].status = 'stale'; else if (x.stages[t].status === 'ready') x.stages[t].status = 'idle'; });
   log(e.id, s, 'change', 'Opened again');
   return c.json({ episode: full(getEpisode(e.id)!) });
 });
