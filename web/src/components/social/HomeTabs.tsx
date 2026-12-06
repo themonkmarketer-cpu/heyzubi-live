@@ -34,17 +34,17 @@ const uniq = (a: string[]) => [...new Set(a.filter(Boolean))];
 
 function build(home: Home, onOpen: (id: string) => void): Record<TabId, TabDef> {
   const now = Date.now();
-  interface Post { key: string; num: number; title: string; trade: string; ai: string; keyword: string; cast: string[]; at: string | null; usd: number | null; img: string | null; links: [string, string][]; platforms: string[]; line: string; made: boolean; ready: boolean; ytAt: string | null; open?: () => void; page?: { url: string; img: string | null } }
+  interface Post { unit?: string; key: string; num: number; title: string; trade: string; ai: string; keyword: string; cast: string[]; at: string | null; usd: number | null; img: string | null; links: [string, string][]; platforms: string[]; line: string; made: boolean; ready: boolean; ytAt: string | null; open?: () => void; page?: { url: string; img: string | null } }
   const posts: Post[] = [
-    ...home.history.map((h): Post => ({ key: `h${h.num}`, num: h.num, title: h.title, trade: h.trade, ai: h.aiEmployee, keyword: h.keyword, cast: h.cast.filter((c) => !/AI Employee|bookings/i.test(c)), at: h.slot, usd: h.usd, img: h.cover ? seriesFileUrl(h.cover) : null, links: toLinks(h.links), platforms: h.platforms, line: h.hook[0] ?? '', made: false, ready: true, ytAt: h.youtubeAt, page: h.page ? { url: h.page, img: h.pagePreview ? seriesFileUrl(h.pagePreview) : null } : undefined })),
-    ...home.episodes.filter((e) => !e.archived && e.slot).map((e): Post => ({ key: e.id, num: e.num, title: e.title, trade: e.trade, ai: e.aiEmployee, keyword: e.keyword, cast: e.cast, at: e.slot, usd: e.spent, img: e.cover ? epFileUrl(e.id, e.cover) : null, links: toLinks(e.links), platforms: e.platforms, line: '', made: true, ready: e.scheduled, ytAt: null, open: () => onOpen(e.id), page: e.page ? { url: e.page, img: e.pagePreview ? seriesFileUrl(e.pagePreview) : null } : undefined })),
+    ...home.history.map((h): Post => ({ unit: h.unit, key: `h${h.num}`, num: h.num, title: h.title, trade: h.trade || h.featuredChannel || '', ai: h.plugin || h.aiEmployee, keyword: h.keyword, cast: h.cast.filter((c) => !/AI Employee|bookings/i.test(c)), at: h.slot, usd: h.usd, img: h.cover ? seriesFileUrl(h.cover) : null, links: toLinks(h.links), platforms: h.platforms, line: h.hook[0] ?? '', made: false, ready: true, ytAt: h.youtubeAt, page: h.page ? { url: h.page, img: h.pagePreview ? seriesFileUrl(h.pagePreview) : null } : undefined })),
+    ...home.episodes.filter((e) => !e.archived && e.slot).map((e): Post => ({ unit: e.unit, key: e.id, num: e.num, title: e.title, trade: e.trade || e.featuredChannel || '', ai: e.aiEmployee, keyword: e.keyword, cast: e.cast, at: e.slot, usd: e.spent, img: e.cover ? epFileUrl(e.id, e.cover) : null, links: toLinks(e.links), platforms: e.platforms, line: '', made: true, ready: e.scheduled, ytAt: null, open: () => onOpen(e.id), page: e.page ? { url: e.page, img: e.pagePreview ? seriesFileUrl(e.pagePreview) : null } : undefined })),
   ];
   const isOut = (p: Post) => !p.at || ms(p.at) <= now;
   const postItem = (p: Post, published: boolean): Item => {
     const status = published ? 'Published' : p.ready ? 'Scheduled' : 'Being made';
     const later = p.ytAt && ms(p.ytAt) > now;
     return {
-      key: p.key, num: p.num, title: p.title, sub: [cap(p.trade), p.ai && `${p.ai} AI Employee`].filter(Boolean).join(' · '), line: p.at ? `${ist(p.at)} · ${ny(p.at)}` : undefined,
+      key: p.key, num: p.num, title: p.title, sub: [cap(p.trade), p.ai && `${p.ai} ${p.unit === 'plugin' ? 'plugin' : 'AI Employee'}`].filter(Boolean).join(' · '), line: p.at ? `${ist(p.at)} · ${ny(p.at)}` : undefined,
       badge: `Ep ${p.num} · ${status}`, tone: published || p.ready ? 'done' : 'need', img: p.img, at: p.at, usd: p.usd,
       text: [p.num, p.title, p.trade, p.ai, p.keyword, p.line, ...p.cast].join(' ').toLowerCase(),
       facets: {
@@ -85,10 +85,12 @@ function build(home: Home, onOpen: (id: string) => void): Record<TabId, TabDef> 
       cells: [<b key="n">{c.name}</b>, <>{job}<small>{c.look}</small></>, regular ? 'Every episode' : eps.map((x) => `Ep ${x}`).join(', '), trades.join(', ') || '–', <VoiceButton key="v" src={seriesFileUrl(c.voice)} name={c.name} />],
     };
   });
-  const POST_SORTS: [string, string][] = [['time', 'Posting time'], ['num', 'Episode number'], ['title', 'Title'], ['trade', 'Trade'], ['ai', 'AI Employee'], ['usd', 'Cost']];
+  // a showcase series names its plugin and its featured channel where Leo's names the AI Employee and the trade
+  const SC = home.series?.kind === 'showcase', AIL = SC ? 'Plugin' : 'AI Employee', TRL = SC ? 'Featured channel' : 'Trade';
+  const POST_SORTS: [string, string][] = [['time', 'Posting time'], ['num', 'Episode number'], ['title', 'Title'], ['trade', TRL], ['ai', AIL], ['usd', 'Cost']];
   return {
-    scheduled: { label: 'Scheduled posts', items: [...soon.map((p) => postItem(p, false)), ...open.map(slotItem)], filters: [['status', 'Status', 'All statuses'], ['slot', 'Slot', 'Both slots'], ['place', 'Channel', 'All channels'], ['trade', 'Trade', 'All trades'], ['ai', 'AI Employee', 'All AI Employees'], ['who', 'Character', 'Everyone']], sorts: POST_SORTS, heads: ['When', 'Episode', 'Trade', 'AI Employee', 'Where', 'Status'], empty: 'Nothing is scheduled.' },
-    published: { label: 'Published posts', items: out.map((p) => postItem(p, true)), filters: [['place', 'Channel', 'All channels'], ['trade', 'Trade', 'All trades'], ['ai', 'AI Employee', 'All AI Employees'], ['who', 'Character', 'Everyone'], ['month', 'Month', 'Any month'], ['slot', 'Posted at', 'Any time']], sorts: POST_SORTS, heads: ['When', 'Episode', 'Trade', 'AI Employee', 'Where', 'Cost'], empty: 'Nothing has been published yet.' },
+    scheduled: { label: 'Scheduled posts', items: [...soon.map((p) => postItem(p, false)), ...open.map(slotItem)], filters: [['status', 'Status', 'All statuses'], ['slot', 'Slot', 'Both slots'], ['place', 'Channel', 'All channels'], ['trade', TRL, SC ? 'All featured channels' : 'All trades'], ['ai', AIL, SC ? 'All plugins' : 'All AI Employees'], ['who', 'Character', 'Everyone']], sorts: POST_SORTS, heads: ['When', 'Episode', TRL, AIL, 'Where', 'Status'], empty: 'Nothing is scheduled.' },
+    published: { label: 'Published posts', items: out.map((p) => postItem(p, true)), filters: [['place', 'Channel', 'All channels'], ['trade', TRL, SC ? 'All featured channels' : 'All trades'], ['ai', AIL, SC ? 'All plugins' : 'All AI Employees'], ['who', 'Character', 'Everyone'], ['month', 'Month', 'Any month'], ['slot', 'Posted at', 'Any time']], sorts: POST_SORTS, heads: ['When', 'Episode', TRL, AIL, 'Where', 'Cost'], empty: 'Nothing has been published yet.' },
     cast: { label: 'Cast', items: cast, filters: [['role', 'Role', 'All roles'], ['trade', 'Trade', 'All trades'], ['seen', 'Appears', 'Any'], ['latest', 'Last seen', 'Any episode']], sorts: [['order', 'First appearance'], ['title', 'Name'], ['count', 'Most episodes'], ['latest', 'Latest episode']], heads: ['Name', 'Who', 'Episodes', 'Trade', 'Voice'], empty: 'There is no cast yet.' },
   };
 }

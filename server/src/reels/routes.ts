@@ -24,7 +24,9 @@ import { openStudio, putBack, studioReady, studioState } from './studio.js';
 import { addCover, approve, blocked, changeCut, importPart, isRunning, left, pickVersion, quoteRender, quoteRetake, recheck, retake, revoice, shotTime, start, stop } from './stages.js';
 import { allEpisodes, createShow, currentSeries, fillShow, DEFAULT_SERIES, importable, importDir, inSeries, seriesOf, setupOf, showExists, shows, updateShow } from './store.js';
 import { blockSlot, deleteEpisode, epDir, epFile, events, formula, getEpisode, getKey, istToMs, listEpisodes, log, newEpisode, nextNum, ownerOf, patch, ReelError, series, seriesDir, seriesReady, setKey, slotLabel, slots, spent, type KeyName } from './store.js';
-import { STAGES, stagesOf, type Episode, type StageId } from './types.js';
+import { isShowcase, STAGES, stagesOf, type Episode, type StageId } from './types.js';
+import { isShowcaseSeries, newShowcase, runsOn, showcaseEdit, showcaseNotes, showcaseStages } from './showcase.js';
+import { pcSeen } from './store.js';
 
 export const socialApi = new Hono<AuthVars>();
 socialApi.onError((e, c) => {
@@ -55,15 +57,17 @@ const regulars = (): string[] => (seriesReady() ? Object.values(formula().names)
 const pageOf = (num: number) => {
   try { const p = series().pages?.[String(num)]; return p && /^https:\/\//.test(p.url) ? { page: p.url, pagePreview: p.preview ?? null } : { page: '', pagePreview: null }; } catch { return { page: '', pagePreview: null }; }
 };
-const brief = (e: Episode) => ({ ...pageOf(e.num), id: e.id, num: e.num, title: e.title, updatedAt: e.updatedAt, createdAt: e.createdAt, archived: !!e.archived, stageList: stagesOf(e), stages: Object.fromEntries(stagesOf(e).map((s) => [s, e.stages[s].status])), progress: stagesOf(e).map((s) => (e.stages[s].status === 'running' ? e.stages[s].progress : null)).find(Boolean) ?? null, spent: spent(e), cap: e.capUsd, cover: e.cover.picked, slot: e.pack?.slot ?? null, trade: e.script?.trade ?? e.story.picked?.trade ?? '', aiEmployee: e.script?.aiEmployee.name ?? '', keyword: e.script?.keywords.primary ?? '', cast: (e.script?.cast ?? []).map((c) => c.name).filter((n) => !regulars().includes(n)), platforms: e.pack?.platforms ?? [], links: Object.fromEntries(Object.entries(e.schedule.results).filter(([, r]) => r.link).map(([k, r]) => [k, r.link!])), scheduled: e.stages.schedule.status === 'done' });
-const full = (e: Episode) => ({ ...e, spent: spent(e), running: isRunning(e.id), blocked: Object.fromEntries(STAGES.map((s) => [s, blocked(e, s)])), events: events(e.id), studio: studioReady() ? studioState(e) : null });
+/** What the home page shows of a showcase episode: its plugin instead of an AI Employee, its page from its record. */
+const showcaseBrief = (e: Episode) => (isShowcase(e) ? { aiEmployee: e.showcase?.plan?.pluginName ?? '', unit: 'plugin', featuredChannel: e.showcase?.featured ?? '', keyword: e.showcase?.script?.keyword ?? '', format: 'showcase', ...(e.showcase?.page?.url && /^https:\/\//.test(e.showcase.page.url) ? { page: e.showcase.page.url } : {}), links: Object.fromEntries(Object.entries({ facebook: e.showcase?.posts?.facebook?.video, youtube: e.showcase?.posts?.youtube?.id }).filter(([, v]) => v && v !== 'dry').map(([k, v]) => [k, k === 'youtube' ? `https://www.youtube.com/watch?v=${v}` : `https://www.facebook.com/reel/${v}/`])), platforms: Object.keys(e.showcase?.posts ?? {}), slot: e.showcase?.slot ?? null, cover: e.showcase?.covers?.youtube ?? null } : {});
+const brief = (e: Episode) => ({ ...pageOf(e.num), id: e.id, num: e.num, title: e.title, updatedAt: e.updatedAt, createdAt: e.createdAt, archived: !!e.archived, stageList: stagesOf(e), stages: Object.fromEntries(stagesOf(e).map((s) => [s, e.stages[s].status])), progress: stagesOf(e).map((s) => (e.stages[s].status === 'running' ? e.stages[s].progress : null)).find(Boolean) ?? null, spent: spent(e), cap: e.capUsd, cover: e.cover.picked, slot: e.pack?.slot ?? null, trade: e.script?.trade ?? e.story.picked?.trade ?? '', aiEmployee: e.script?.aiEmployee.name ?? '', keyword: e.script?.keywords.primary ?? '', cast: (e.script?.cast ?? []).map((c) => c.name).filter((n) => !regulars().includes(n)), platforms: e.pack?.platforms ?? [], links: Object.fromEntries(Object.entries(e.schedule.results).filter(([, r]) => r.link).map(([k, r]) => [k, r.link!])), scheduled: e.stages.schedule.status === 'done', ...showcaseBrief(e) });
+const full = (e: Episode) => ({ ...e, ...(isShowcase(e) ? { runsOn: Object.fromEntries(stagesOf(e).map((s) => [s, runsOn(s)])), pcSeen: pcSeen(seriesOf(e)) } : {}), spent: spent(e), running: isRunning(e.id), blocked: Object.fromEntries(STAGES.map((s) => [s, blocked(e, s)])), events: events(e.id), studio: studioReady() ? studioState(e) : null });
 
 socialApi.get('/', (c) => {
   const u = c.get('user').id, ready = seriesReady();
   const sr = ready ? series() : null;
   return c.json({
-    ready, series: sr && { name: sr.name, handle: sr.handle, hookTypes: sr.hookTypes, assetsExpire: sr.assetsExpire, cast: sr.cast.map((x) => ({ key: x.key, name: x.name, about: x.about, image: x.image, look: x.castLine, voice: x.voice, role: x.key === formula().roles.hero ? 'hero' : x.key === formula().roles.closer ? 'closer' : '' })), voices: sr.voices.length },
-    episodes: listEpisodes(u).map(brief), history: (sr?.history ?? []).map((h) => ({ num: h.num, title: h.title, trade: h.trade, aiEmployee: h.aiEmployee, slot: h.slot, usd: h.usd, status: h.status, cast: h.cast, hook: h.hook, cover: h.cover ?? null, links: h.links ?? {}, youtubeAt: h.youtubeAt ?? null, youtubeTitle: h.youtubeTitle ?? '', keyword: h.keyword ?? '', platforms: h.platforms ?? [], page: /^https:\/\//.test(h.page ?? '') ? h.page : '', pagePreview: h.pagePreview ?? null })),
+    ready, series: sr && { kind: sr.kind ?? '', name: sr.name, handle: sr.handle, hookTypes: sr.hookTypes, assetsExpire: sr.assetsExpire, cast: (sr.cast ?? []).map((x) => ({ key: x.key, name: x.name, about: x.about, image: x.image, look: x.castLine, voice: x.voice, role: x.key === formula().roles?.hero ? 'hero' : x.key === formula().roles?.closer ? 'closer' : '' })), voices: sr.voices.length },
+    episodes: listEpisodes(u).map(brief), history: (sr?.history ?? []).map((h) => ({ num: h.num, title: h.title, trade: h.trade, aiEmployee: h.aiEmployee, slot: h.slot, usd: h.usd, status: h.status, cast: h.cast, hook: h.hook, cover: h.cover ?? null, links: h.links ?? {}, youtubeAt: h.youtubeAt ?? null, youtubeTitle: h.youtubeTitle ?? '', keyword: h.keyword ?? '', platforms: h.platforms ?? [], page: /^https:\/\//.test(h.page ?? '') ? h.page : '', pagePreview: h.pagePreview ?? null, ...(h.plugin ? { plugin: h.plugin, command: h.command ?? '', featuredChannel: h.featuredChannel ?? '', coverFacebook: h.coverFacebook ?? null, unit: 'plugin' } : {}) })),
     slots: ready ? slots(u, 10) : [], next: nextNum(u), keys: { topview: !!getKey('topview'), kie: !!getKey('kie') },
     show: { id: currentSeries(), list: shows().filter((x) => !x.archived || x.id === currentSeries()).map((x) => ({ id: x.id, name: x.name, handle: x.handle, ready: inSeries(x.id, seriesReady) })), setup: setupOf(currentSeries()) },
   });
@@ -110,6 +114,18 @@ socialApi.post('/episodes', async (c) => {
   const num = Number(b.num) || nextNum(u);
   if (!(num > 0 && num < 1000)) throw new ReelError('Give the episode a number.');
   if (listEpisodes(u).some((x) => x.num === num) || series().history.some((h) => h.num === num)) throw new ReelError(`Episode ${num} already exists.`);
+  // A series of another kind is never started on Leo's cartoon stages. A showcase episode needs the PC worker for half
+  // its stages, so it starts only once showcase_bridge.py has checked in.
+  const sr0 = series();
+  if (sr0.kind && !isShowcaseSeries(sr0)) throw new ReelError(`This series is of a kind (“${sr0.kind}”) Reels Factory can’t make yet. Its episodes are made outside the app for now.`);
+  if (isShowcaseSeries(sr0)) {
+    if (!pcSeen(currentSeries())) throw new ReelError('This series’ episodes need the PC worker (showcase_bridge.py), and it hasn’t checked in today. Start it on the PC, then try again.');
+    const e = newEpisode(u, { num, brief: '', hookStyle: '', capUsd: 0, showcase: newShowcase({ reference: STR(b.reference ?? b.brief, 300) }), stageList: showcaseStages(sr0) });
+    if (b.dry === true) patch(e.id, (x) => { x.showcase!.dry = true; });
+    log(e.id, null, 'info', `Episode ${num} started${b.dry === true ? ' (dry: nothing is spent, posted or scheduled)' : ''}`);
+    await start(e.id, e.stageList![0]);
+    return c.json({ episode: full(getEpisode(e.id)!) });
+  }
   // Never started, not even its stories, unless TopView can pay for it (Murtaza, 2 Dec 2026).
   if (genPrefs().videos === 'topview' || genPrefs().pictures === 'topview') await ensureTopviewFunds(EPISODE_CAP);
   const e = newEpisode(u, { num, brief: String(b.brief ?? '').trim().slice(0, 1500), hookStyle: String(b.hookStyle ?? '').slice(0, 120), capUsd: 0 });
@@ -153,11 +169,21 @@ socialApi.post('/episodes/:id/stages/:stage/run', async (c) => {
   if (s === 'review') patch(e.id, (x) => { if (b.again) x.review = x.review.map(() => null); });
   // the render's price is approved with the storyboard, or with the keyframes where a series has them instead
   const priced: StageId = stagesOf(e).includes('storyboard') ? 'storyboard' : 'keyframes';
-  if (s === 'render' && !e.stages[priced].approvedAt) throw new ReelError(`Approve the ${priced} and the render's price first.`);
+  if (s === 'render' && !isShowcase(e) && !e.stages[priced].approvedAt) throw new ReelError(`Approve the ${priced} and the render's price first.`);
   if (s === 'render' && b.part) opts.part = Number(b.part);
   await start(e.id, s, opts);
   return c.json({ episode: full(getEpisode(e.id)!) });
 });
+// ---------- a showcase episode: notes back to a stage, the owner's edits, the dry switch and the caps ----------
+socialApi.post('/episodes/:id/showcase/notes', async (c) => {
+  const e = mine(c), b = await body(c);
+  if (!isShowcase(e)) throw new ReelError('That isn’t a showcase episode.');
+  const at = STR(b.stage, 20) as StageId, to = b.to ? (STR(b.to, 20) as StageId) : undefined;
+  if (!stagesOf(e).includes(at)) throw new ReelError('No such stage.');
+  await showcaseNotes(e.id, at, STR(b.text, 2000), to);
+  return c.json({ episode: full(getEpisode(e.id)!) });
+});
+socialApi.patch('/episodes/:id/showcase', async (c) => { const e = mine(c); if (!isShowcase(e)) throw new ReelError('That isn’t a showcase episode.'); showcaseEdit(e.id, await body(c)); return c.json({ episode: full(getEpisode(e.id)!) }); });
 socialApi.post('/episodes/:id/stop', (c) => { const e = mine(c); if (!stop(e.id)) throw new ReelError('Nothing is running.'); return c.json({ ok: true }); });
 socialApi.post('/episodes/:id/stages/:stage/approve', async (c) => { const e = mine(c); approve(e.id, stageOf(c), await body(c)); return c.json({ episode: full(getEpisode(e.id)!) }); });
 /** Take an approval back: the stage opens again, and what came after it is out of date. */

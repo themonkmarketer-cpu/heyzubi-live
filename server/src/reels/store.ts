@@ -7,7 +7,7 @@ import { db, now } from '../db.js';
 import { env } from '../env.js';
 import { hub } from '../lib/hub.js';
 import { newId } from '../lib/ids.js';
-import { STAGES, type Episode, type Slot, type StageId, type StageState } from './types.js';
+import { STAGES, type Episode, type ShowcaseRecord, type Slot, type StageId, type StageState } from './types.js';
 import { partsConf, seriesStages } from './profile.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS reel_episodes (
@@ -50,7 +50,9 @@ export interface SeriesCast { key: string; name: string; image: string; imageAss
   /** Heard, never drawn (a voice on a phone). */ voiceOnly?: boolean;
   /** Never in a family episode. */ workOnly?: boolean }
 export interface SeriesVoice { id: string; name: string; note: string }
-export interface PastEpisode { num: number; title: string; trade: string; aiEmployee: string; lines: string[]; slot: string | null; usd: number | null; status: string; cast: string[]; hook: string[]; cover?: string; links?: Record<string, string>; youtubeAt?: string | null; youtubeTitle?: string; keyword?: string; platforms?: string[]; page?: string; pagePreview?: string }
+export interface PastEpisode { num: number; title: string; trade: string; aiEmployee: string; lines: string[]; slot: string | null; usd: number | null; status: string; cast: string[]; hook: string[]; cover?: string; links?: Record<string, string>; youtubeAt?: string | null; youtubeTitle?: string; keyword?: string; platforms?: string[]; page?: string; pagePreview?: string;
+  /** A showcase series' episode: its plugin, the featured channel, the Mahesh reel and the vertical Facebook cover. */
+  plugin?: string; command?: string; featuredChannel?: string; reference?: string; seconds?: number; coverFacebook?: string }
 export interface Series {
   name: string; handle: string; style: string; audio: string; sheetStyle: string; theme: string; refVideoAsset: string; refVideoNote: string;
   closing: string; courseLine: string; courseLineFacebook: string; hashtags: string; commentBase: string; commentBaseFacebook: string; youtubeLink: string;
@@ -81,6 +83,20 @@ export interface Series {
   platformRule?: Record<string, string[]>;
   /** WhatsApp times around the slot, in minutes. */
   whatsapp?: { statusOffsetMin?: number; chatsOffsetMin?: number; liveCheckOffsetMin?: number };
+  // ---- a showcase series (kind "showcase", its pack's README); none of these is read for any other ----
+  /** "showcase": an episode is a featured channel, a Claude plugin, its test video and a long explainer (showcase.ts). */
+  kind?: string;
+  /** Which stages need the owner's PC and which run on the box (showcase.ts decides where none is said). */
+  runsOn?: { pc?: string[]; box?: string[] };
+  /** The narrator's voice (ElevenLabs). */
+  voice?: { engine?: string; id: string; name?: string; model?: string; stability?: number; similarity?: number; style?: number; speakerBoost?: boolean; speed?: number; charsPerMinute?: number };
+  video?: Record<string, any>; offer?: { price?: string; priceLine?: string; [k: string]: any }; site?: string; pixel?: string;
+  facebookPage?: { id: string; name?: string }; youtubeChannel?: string;
+  youtube?: { categoryId?: string; defaultLanguage?: string; defaultAudioLanguage?: string; madeForKids?: boolean; tags?: [number, number]; titleMax?: number };
+  /** Minutes after publishing for the pinned comment; hours after for the performance check. */
+  commentOffsetMin?: number; perfCheckHours?: number;
+  /** The series' own bible files for the writer (Leo's: foundation, characters, rules, breakouts). */
+  docs?: string[];
 }
 export function series(): Series {
   const s = readJson<Series | null>(path.join(seriesDir(), 'series.json'), null);
@@ -122,7 +138,7 @@ const blankStages = () => Object.fromEntries(STAGES.map((s, i) => [s, { status: 
 /** A stage an older episode never had (keyframes, lipsync) reads as idle: its own list doesn't run it. */
 function fillStages(ep: Episode): Episode { for (const s of STAGES) if (!ep.stages[s]) ep.stages[s] = { status: 'idle' }; return ep; }
 
-export function newEpisode(userId: string, o: { num: number; brief: string; hookStyle: string; capUsd: number }): Episode {
+export function newEpisode(userId: string, o: { num: number; brief: string; hookStyle: string; capUsd: number; showcase?: ShowcaseRecord; stageList?: StageId[] }): Episode {
   // A series made its own way says how in its files (profile.ts); Leo's episodes are made exactly as they always were.
   const sr = seriesReady() ? series() : null, list = sr ? seriesStages(sr) : undefined, n = sr ? partsConf(sr).count : 2;
   const ep: Episode = {
@@ -133,6 +149,11 @@ export function newEpisode(userId: string, o: { num: number; brief: string; hook
     edit: { options: { musicDb: -11, trimStart: 0, trimEnd: 0, dropShots: [], screens: {}, captionFixes: [] }, final: null, version: 0, checks: [] },
     cover: { candidates: [], picked: null }, pack: null, schedule: { method: null, results: {} },
   };
+  // a showcase episode: its own stages and record; the cartoon fields stay empty
+  if (o.showcase && o.stageList?.length) {
+    Object.assign(ep, { format: 'showcase', showcase: o.showcase, stageList: o.stageList, title: `Episode ${o.num}` });
+    for (const s of STAGES) ep.stages[s] = { status: s === o.stageList[0] ? 'ready' : 'idle' };
+  }
   db.prepare('INSERT INTO reel_episodes(id,user_id,num,data,created_at,updated_at) VALUES (?,?,?,?,?,?)').run(ep.id, userId, ep.num, JSON.stringify(ep), now(), now());
   fs.mkdirSync(epDir(ep.num, seriesOf(ep)), { recursive: true });
   return ep;
@@ -283,6 +304,20 @@ export function setupOf(id: string): { key: string; label: string; done: boolean
   const dir = seriesDirOf(id), has = (f: string) => fs.existsSync(path.join(dir, f));
   const s = readJson<Partial<Series> | null>(path.join(dir, 'series.json'), null);
   const acc = readJson<Record<string, any>>(path.join(dir, 'posting.json'), {});
+  // a showcase series has no cast, look or theme music: its own list (CODE-SPEC item 8)
+  if (s?.kind === 'showcase') {
+    const f = readJson<Record<string, any> | null>(path.join(dir, 'formula.json'), null), v = s.voice;
+    return [
+      { key: 'show', label: 'Show details', done: !!(s.name && s.handle && s.stages?.length), note: 'series.json: the name, handle, stages and where each runs' },
+      { key: 'rules', label: 'Formula', done: !!(f?.beats && Array.isArray(f?.gates)), note: 'formula.json: the episode beats, the title formula, the gates' },
+      { key: 'docs', label: 'Playbook', done: has('workflow.md') && has('rules.md'), note: 'workflow.md and rules.md: what the PC worker follows' },
+      { key: 'voice', label: 'Voice', done: !!(v?.id && v?.model) && has(s.pronunciation || 'pronunciation.md'), note: v?.id ? `${v.name || v.id} (${v.model}), with ${s.pronunciation || 'pronunciation.md'}` : 'The narrator’s ElevenLabs voice and the pronunciation guide' },
+      { key: 'offer', label: 'Offer and page', done: !!(s.offer?.priceLine && s.site), note: s.offer?.priceLine ? `${s.offer.price ?? ''} on ${s.site ?? ''}; pages from the PC’s generators` : 'The price line, the site and the page generator' },
+      { key: 'slots', label: 'Posting times', done: !!s.slots?.length, note: s.slots?.length ? s.slots.map((x) => x.time).join(', ') + ' IST' : 'When episodes go out' },
+      { key: 'accounts', label: 'Accounts', done: !!(s.facebookPage?.id && s.youtubeChannel), note: 'The Facebook Page and the YouTube channel (series.json); posted through Zubi’s Composio' },
+      { key: 'pc', label: 'PC worker', done: pcSeen(id), optional: true, note: pcSeen(id) ? 'showcase_bridge.py checked in within the last day' : 'showcase_bridge.py on the PC: it does the plugin, the test run, the build, the render, the covers and the page' },
+    ];
+  }
   return [
     { key: 'show', label: 'Show details', done: !!s, note: 'series.json: the name, handle, look and caption lines' },
     { key: 'rules', label: 'Story rules', done: has('formula.json'), note: 'formula.json: who plays what, the beats, the fixed lines' },
@@ -294,6 +329,10 @@ export function setupOf(id: string): { key: string; label: string; done: boolean
   ];
 }
 
+/** When the PC worker (showcase_bridge.py) last looked for this series' jobs: it writes jobs/.pc-seen each time. */
+export function pcSeen(id: string, withinMs = 24 * 3600_000): boolean {
+  try { return Date.now() - fs.statSync(path.join(showDir(id), 'jobs', '.pc-seen')).mtimeMs < withinMs; } catch { return false; }
+}
 /** A series started blank, filled later from another series or an import folder: only files it doesn't have are added. */
 export function fillShow(id: string, o: { how: 'copy' | 'import'; from?: string; folder?: string }): void {
   if (id === DEFAULT_SERIES) throw new ReelError('Leo’s series is kept as it is.');

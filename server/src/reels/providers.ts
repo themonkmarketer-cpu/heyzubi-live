@@ -407,7 +407,8 @@ export async function speak(voiceId: string, text: string, stability: number, si
   return eleven({ voice_id: voiceId, text, model_id: 'eleven_multilingual_v2', voice_settings: { stability, similarity_boost: similarity } }, dest, signal);
 }
 /** How one character speaks: the series' cast fields (voiceEngine, voiceModel, speed, pace, tags, languageCode). */
-export interface VoiceSpec { engine: 'elevenlabs' | 'sarvam'; voiceId: string; model?: string; stability?: number; similarity?: number; speed?: number; pace?: number; tags?: boolean; languageCode?: string }
+export interface VoiceSpec { engine: 'elevenlabs' | 'sarvam'; voiceId: string; model?: string; stability?: number; similarity?: number; speed?: number; pace?: number; tags?: boolean; languageCode?: string;
+  /** ElevenLabs style and speaker boost (a showcase series' narrator, series.json "voice"); none = not sent, as before. */ style?: number; speakerBoost?: boolean }
 /** [emotion tags] out: what Whisper and the pronunciation guard read, and what a voice without tags is sent. */
 export const plainLine = (t: string) => t.replace(/\[[^\]]*\]\s*/g, '').replace(/\s+/g, ' ').trim();
 /**
@@ -424,7 +425,7 @@ export async function speakLine(v: VoiceSpec, text: string, destNoExt: string, s
     return f;
   }
   const model = v.model || 'eleven_multilingual_v2', v3 = model === 'eleven_v3';
-  const args: Record<string, unknown> = { voice_id: v.voiceId, text: v3 && v.tags ? text.trim() : plainLine(text), model_id: model, voice_settings: { stability: v.stability ?? (v3 ? 0 : 0.45), similarity_boost: v.similarity ?? 0.75, ...(v.speed && !v3 ? { speed: v.speed } : {}) } };
+  const args: Record<string, unknown> = { voice_id: v.voiceId, text: v3 && v.tags ? text.trim() : plainLine(text), model_id: model, voice_settings: { stability: v.stability ?? (v3 ? 0 : 0.45), similarity_boost: v.similarity ?? 0.75, ...(v.speed && !v3 ? { speed: v.speed } : {}), ...(v.style !== undefined ? { style: v.style } : {}), ...(v.speakerBoost !== undefined ? { use_speaker_boost: v.speakerBoost } : {}) } };
   if (v.languageCode) args.language_code = v.languageCode.split('-')[0];
   const f = `${destNoExt}.mp3`;
   try { await eleven(args, f, signal); }

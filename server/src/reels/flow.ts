@@ -8,7 +8,7 @@ import { musts } from './checks.js';
 import { openForSignIn, PLATFORMS, postAll, postChats, postingBusy, postStatus, signedIn, TITLE, unscheduleAll, waChats, type Platform } from './poster.js';
 import { approve, flow, hold, isRunning, left, release, start } from './stages.js';
 import { allEpisodes, getEpisode, inSeries, istToMs, log, patch, ReelError, series, seriesOf, slotLabel, spent } from './store.js';
-import { stagesOf, type Episode, type StageId } from './types.js';
+import { isShowcase, stagesOf, type Episode, type StageId } from './types.js';
 import { gateNote } from './profile.js';
 
 // screens, keyframes, part and lipsync: the gates of a series that stops there (formula.json "gates"); Leo's never ask them.
@@ -27,7 +27,8 @@ const bad = (l: { ok: boolean; label: string; detail?: string }[]) => l.filter((
 /** The spending limit a new episode gets (dollars). */
 export const EPISODE_CAP = 9;
 const CAP = EPISODE_CAP;
-const NAME: Record<StageId, string> = { story: 'Story', script: 'Script', cast: 'Cast', screens: 'Screens', keyframes: 'Keyframes', storyboard: 'Storyboard', render: 'Render', review: 'The check of the parts', lipsync: 'Lip sync', edit: 'The cut', cover: 'Cover', package: 'Captions', schedule: 'Schedule' };
+const NAME: Record<StageId, string> = { story: 'Story', script: 'Script', cast: 'Cast', screens: 'Screens', keyframes: 'Keyframes', storyboard: 'Storyboard', render: 'Render', review: 'The check of the parts', lipsync: 'Lip sync', edit: 'The cut', cover: 'Cover', package: 'Captions', schedule: 'Schedule',
+  reference: 'The reference reel', channel: 'Featured channel', plan: 'Plan', plugin: 'Plugin', testrun: 'Test run', voice: 'Voice', build: 'Build', covers: 'Covers', captions: 'Captions', page: 'Plugin page', file: 'Records', followup: 'Follow-ups' };
 const STARTED: Partial<Record<StageId, string>> = { story: 'Thinking up four stories', script: 'Building the script', cast: 'Building the cast', screens: 'Drawing the screens', storyboard: 'Building the storyboard and asking TopView for the price (free)', render: 'Rendering: Part 2 first, then Part 1', review: 'Checking both parts', edit: 'Making the cut', cover: 'Pulling cover frames from the cut', package: 'Writing the captions', keyframes: 'Drawing one keyframe still per scene', lipsync: 'Lip-syncing each speaking shot to its recorded line' };
 /** What a step says when it starts, in a series made its own way (recording every line, one part at a time). */
 const startedSay = (e: Episode, stage: StageId): string | undefined => {
@@ -40,6 +41,12 @@ const startedSay = (e: Episode, stage: StageId): string | undefined => {
 function announce(id: string, stage: StageId, what: 'started' | 'needs' | 'failed') {
   const e = getEpisode(id);
   if (!e) return;
+  // a showcase episode is decided on its own page (its gates); the Zubi window is only told
+  if (isShowcase(e)) {
+    if (what === 'needs') post(id, `**Ep ${e.num}, ${NAME[stage]}** is waiting for you on the episode page.${gateNote(stage) ? ` ${gateNote(stage)}` : ''}`, { once: true });
+    if (what === 'failed') post(id, `**Ep ${e.num}, ${NAME[stage]} stopped.** ${e.stages[stage].error ?? ''}`, { error: true });
+    return;
+  }
   if (what === 'started') { const t = startedSay(e, stage); if (t) setTimeout(() => { try { if (getEpisode(id)) post(id, t, { step: true }); } catch { /* deleted */ } }, 40); return; } // after the answer that started it
   if (what === 'failed') {
     post(id, `**${NAME[stage]} stopped.** ${e.stages[stage].error ?? ''}\n\nReply **again** to go on from here, or tell me what to do.`, { error: true, proposals: [gate('again', `${NAME[stage]} again`, { stage })] });

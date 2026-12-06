@@ -53,6 +53,7 @@ resumeReels();
 void import('./reels/flow.js').then((f) => f.initStatusPosts());
 void import('./reels/jobs.js').then((j) => j.initJobs());
 void import('./reels/handoff.js').then((h) => h.initHandoffs()); // finished episodes go to the PC for their landing page
+void import('./reels/showcase.js').then((s) => s.initShowcase()); // a showcase series' follow-up jobs (the pinned comment, the 24 h check)
 void import('./kanban-watch.js').then((k) => k.initKanbanWatch()); // reminders for cards waiting on the owner; Zubi re-engages stuck work
 initWorkers(); // one-job workers: spending caps checked every 15 seconds
 initRestore(); // Recently deleted: removed for good after 7 days

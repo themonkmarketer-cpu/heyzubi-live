@@ -8,6 +8,7 @@ import { genUrl } from '../GenerationsView';
 import { VoiceCallBar } from '../VoiceCallBar';
 import { Markdown } from '../Markdown';
 import { StageWait } from './StageWait';
+import { ShowcasePage } from './Showcase';
 import '../../styles/factory.css';
 
 /**
@@ -101,6 +102,8 @@ export function FactoryPage({ id, onBack, onKeys }: { id: string; onBack: () => 
   useEffect(() => { setPick(null); }, [tab, now]);
   useEffect(() => { const on = () => { setOpen(true); lsSet('zubiPanel', ''); }; window.addEventListener('zubi:mention', on); return () => window.removeEventListener('zubi:mention', on); }, []);
   if (!ep) return <div className="social__state">{error ? <>{error} <button type="button" className="link-btn" onClick={onBack}>Back</button></> : 'Loading…'}</div>;
+  // a showcase series' episode has its own stages and page (Showcase.tsx)
+  if (ep.format === 'showcase' && ep.showcase) return <ShowcasePage ep={ep} slots={slots} reload={load} onBack={onBack} />;
   const TABS = tabsOf(ep);
   const cur = TABS.find((t) => t.id === (tab ?? now)) ?? TABS[0], s = stateOf(ep, cur), run = ep.running ? ep.stages[ep.running] : null, at = TABS.findIndex((t) => t.id === now);
   const pct = ep.capUsd ? Math.min(100, (ep.spent / ep.capUsd) * 100) : 0;

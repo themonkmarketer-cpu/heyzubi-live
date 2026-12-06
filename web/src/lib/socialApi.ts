@@ -3,7 +3,9 @@ import { lsGet, lsSet } from './storage';
 /** Leo's stages (and every episode made before a series could choose its own). */
 export const STAGES = ['story', 'script', 'cast', 'screens', 'storyboard', 'render', 'review', 'edit', 'cover', 'package', 'schedule'] as const;
 /** Every stage any series can have (server/src/reels/types.ts). */
-export type StageId = (typeof STAGES)[number] | 'keyframes' | 'lipsync';
+export type StageId = (typeof STAGES)[number] | 'keyframes' | 'lipsync' | ShowcaseStage;
+/** A showcase series' own stages (series.json kind "showcase"); script, render and schedule are shared names. */
+export type ShowcaseStage = 'reference' | 'channel' | 'plan' | 'plugin' | 'testrun' | 'voice' | 'build' | 'covers' | 'captions' | 'page' | 'file' | 'followup';
 /** The stages this episode runs, in order: its series' own list, or Leo's. */
 export const stagesOf = (e: { stageList?: StageId[] }): StageId[] => (e.stageList?.length ? e.stageList : [...STAGES]);
 export type StageStatus = 'idle' | 'ready' | 'running' | 'needs_you' | 'done' | 'failed' | 'stale';
@@ -17,7 +19,25 @@ export interface Review { cuts: number[]; frames: number; fps: number; sheet: st
 export interface Pack { instagram: string; facebook: string; commentInstagram: string; commentFacebook: string; whatsapp?: string; youtubeComment?: string; altText: string; keywords: string[]; facebookTags: string[]; youtubeTitle: string; youtubeDescription: string; youtubeTags: string[]; keywordPlaces: string[]; slot: string | null; platforms: string[]; checks: Check[]; folder: string | null }
 export interface Scene { id: string; name: string; part: number; picture: string; cast: string[] }
 export interface Script { scenes?: Scene[]; kind?: 'work' | 'family'; format?: string; title: string; trade: string; logline: string; aiEmployee: { name: string; icon: string; color: string; does: string[]; howItWorks: string }; honesty: string; tip: string; forward: string; unexpected: string; runningGag: string; tradePhysics: string; keywords: { primary: string; ownerSide: string; secondary: string[]; evidence: string[]; facebookTags: string[]; youtubeTitle: string }; location: string; parts: { light: string; audio: string; props: string; time: string; shots: Shot[] }[]; screens: Record<string, any>; caption: { line1: string; story: string }; question: string; altText: string }
+/** A showcase episode's record (server/src/reels/types.ts ShowcaseRecord). */
+export interface Candidate { name: string; handle?: string; url?: string; firstUpload?: string; videos?: number; views?: number; subscribers?: number | null; viewsPerDay?: number; top?: { title: string; views: number; url?: string }[]; format?: string; why?: string; recommended?: boolean; numbersAsOf?: string }
+export interface PcJob { id: string; stage: StageId; attempt: number; phase?: string; state: 'pending' | 'taken' | 'done' | 'failed' | 'cancelled'; writtenAt: number; takenAt?: number; doneAt?: number; dry?: boolean; note?: string }
+export interface Showcase {
+  reference: { url: string; youPick?: boolean; blueprint?: string; transcript?: string; contactSheet?: string }; caseStudy?: string; candidates: Candidate[]; featured?: string; formatDoc?: string;
+  plan?: { pluginName: string; command: string; slug: string; mapping: Record<string, string>; topics: { title: string; why: string }[]; recommended: number; topic?: string; spend: { kieCredits: number; elevenChars: number; note: string } };
+  plugin?: { name: string; command: string; zip?: string; validated?: boolean }; testrun?: { video?: string; report?: string; credits?: { kie?: number; elevenChars?: number } };
+  script?: { title: string; keyword: string; question: string; lines: { n: number; chapter: string; hindi: string; onScreen: string }[]; approvedAt?: number };
+  voice?: { chars?: number; timeline?: string; files?: string[] }; render?: { final?: string; preview?: string; contactSheet?: string; seconds?: number; rounds: { at: number; notes: string; to: string }[] };
+  covers?: { youtube?: string; facebook?: string }; captions?: { youtubeTitle: string; youtubeDescription: string; tags: string[]; facebookTitle: string; facebookCaption: string; keywords: string[]; pinnedComment?: string };
+  page?: { url?: string; published?: boolean }; records?: { drive?: string; videoUrl?: string; sheetRow?: number; notion?: string }; posts?: { facebook?: { video?: string; at?: string }; youtube?: { id?: string; at?: string } };
+  tasks: { kind: string; due: number; state: string; note?: string }[]; slot?: string | null;
+  decisions: Partial<Record<StageId, { at: number; words: string; pick?: string }>>; notes: Partial<Record<StageId, string[]>>;
+  caps: { kieCredits: number; elevenChars: number }; spend: { kieCredits: number; elevenChars: number };
+  files: Partial<Record<StageId, string[]>>; reports: Partial<Record<StageId, string>>; checks: Partial<Record<StageId, Check[]>>; jobs: Partial<Record<StageId, PcJob>>; dry?: boolean;
+}
 export interface Episode {
+  /** A showcase episode (its own page: Showcase.tsx). */
+  format?: 'showcase'; showcase?: Showcase; runsOn?: Partial<Record<StageId, 'box' | 'pc'>>; pcSeen?: boolean;
   autopilot?: { on: boolean; from: string; to: string; dry: boolean; startedAt: number; endedAt?: number; result?: string };
   /** The posting slot the owner picked, before or after the captions exist. */
   wantSlot?: string | null;
@@ -45,12 +65,12 @@ export interface LineTake { id: string; part: number; shot: number; speaker: str
 export interface Keyframe { id: string; name: string; part: number; v: number; prompt: string; refs: string[]; state: 'submitted' | 'completed' | 'failed'; file?: string; usd?: number; note?: string; error?: string; at: number }
 export interface LipShot { part: number; shot: number; a: number; b: number; line: string; mode: string; state: 'cut' | 'submitted' | 'completed' | 'failed' | 'skipped'; file?: string; usd?: number; error?: string }
 export interface Slot { at: string; label: string; us: string; taken?: string }
-export interface Brief { stageList?: StageId[]; id: string; num: number; title: string; updatedAt: number; createdAt: number; archived: boolean; stages: Record<StageId, StageStatus>; progress: string | null; spent: number; cap: number; cover: string | null; slot: string | null; trade: string; aiEmployee: string; keyword: string; cast: string[]; platforms: string[]; links: Record<string, string>; scheduled: boolean; page?: string; pagePreview?: string | null }
-export interface Past { num: number; title: string; trade: string; aiEmployee: string; slot: string | null; usd: number | null; status: string; cast: string[]; hook: string[]; cover: string | null; links: Record<string, string>; youtubeAt: string | null; youtubeTitle: string; keyword: string; platforms: string[]; page?: string; pagePreview?: string | null }
+export interface Brief { stageList?: StageId[]; id: string; num: number; title: string; updatedAt: number; createdAt: number; archived: boolean; stages: Record<StageId, StageStatus>; progress: string | null; spent: number; cap: number; cover: string | null; slot: string | null; trade: string; aiEmployee: string; keyword: string; cast: string[]; platforms: string[]; links: Record<string, string>; scheduled: boolean; page?: string; pagePreview?: string | null; /** "plugin" for a showcase episode: what aiEmployee names. */ unit?: string; format?: string; featuredChannel?: string }
+export interface Past { num: number; title: string; trade: string; aiEmployee: string; slot: string | null; usd: number | null; status: string; cast: string[]; hook: string[]; cover: string | null; links: Record<string, string>; youtubeAt: string | null; youtubeTitle: string; keyword: string; platforms: string[]; page?: string; pagePreview?: string | null; plugin?: string; command?: string; featuredChannel?: string; coverFacebook?: string | null; unit?: string }
 export interface Posting { signedIn: Record<'instagram' | 'facebook' | 'youtube' | 'whatsapp', boolean>; open: boolean; busy: boolean; accounts: Record<'instagram' | 'facebook' | 'youtube', string | null> }
 export interface CastInfo { key: string; name: string; about: string; image: string; look: string; voice: string; role?: 'hero' | 'closer' | '' }
 export interface Home {
-  ready: boolean; series: { name: string; handle: string; hookTypes: string[]; assetsExpire: string; cast: CastInfo[]; voices: number } | null;
+  ready: boolean; series: { kind?: string; name: string; handle: string; hookTypes: string[]; assetsExpire: string; cast: CastInfo[]; voices: number } | null;
   episodes: Brief[]; history: Past[]; slots: Slot[]; next: number; keys: { topview: boolean; kie: boolean };
   /** The series being looked at, the others to switch to, and what this one still needs. */
   show?: { id: string; list: { id: string; name: string; handle: string; ready: boolean }[]; setup: SetupItem[] };
@@ -74,7 +94,9 @@ const ep = (id: string, p = '') => `/episodes/${encodeURIComponent(id)}${p}`;
 export const socialApi = {
   home: () => call<Home>('GET', ''),
   get: (id: string) => call<Ep>('GET', ep(id)),
-  create: (b: { brief: string; hookStyle: string; num?: number; autopilot?: { dry: boolean } }) => call<Ep>('POST', '/episodes', b),
+  create: (b: { brief: string; hookStyle: string; num?: number; autopilot?: { dry: boolean }; reference?: string; dry?: boolean }) => call<Ep>('POST', '/episodes', b),
+  showcaseNotes: (id: string, b: { stage: StageId; text: string; to?: StageId }) => call<Ep>('POST', ep(id, '/showcase/notes'), b),
+  showcaseEdit: (id: string, b: Record<string, unknown>) => call<Ep>('PATCH', ep(id, '/showcase'), b),
   autopilot: (id: string, b: { from: string; to: string; dry: boolean }) => call<Ep & { said: string }>('POST', ep(id, '/autopilot'), b),
   autopilotStop: (id: string) => call<Ep>('POST', ep(id, '/autopilot/stop')),
   remove: (id: string, num: number) => call<{ ok: true }>('DELETE', `${ep(id)}?confirm=${num}`),
@@ -148,6 +170,18 @@ export const STAGE_INFO: Record<StageId, { name: string; what: string; gate?: st
   lipsync: { name: 'Lip sync', what: 'Each speaking shot synced to its recorded line', gate: 'You approve' },
   edit: { name: 'Edit', what: 'Screens, captions, clock, theme, sounds, loudness', gate: 'You approve the cut' },
   cover: { name: 'Cover', what: 'Frames from the finished video', gate: 'You pick' },
+  reference: { name: 'Reference', what: 'Mahesh’s reel: transcript, scenes, contact sheet and blueprint, and his case-study channel' },
+  channel: { name: 'Channel', what: 'Two or three trending channels in the same format, with their numbers on the day', gate: 'You pick the featured channel' },
+  plan: { name: 'Plan', what: 'The plugin’s name and command, the mapping, the test-video topics and what it will spend', gate: 'You approve, with the caps' },
+  plugin: { name: 'Plugin', what: 'The Claude plugin: skill, commands, engine, validated and zipped' },
+  testrun: { name: 'Test run', what: 'The plugin’s own test video, fact-checked, with the credits spent', gate: 'You approve' },
+  voice: { name: 'Voice', what: 'The narration in Viraj’s voice, Whisper-checked, and the timeline' },
+  build: { name: 'Build', what: 'The HyperFrames project, scene by scene, and the audio mix' },
+  covers: { name: 'Covers', what: 'The YouTube thumbnail and the vertical Facebook cover', gate: 'You approve' },
+  captions: { name: 'Captions', what: 'YouTube title, description and tags; Facebook title and caption; the pinned comment', gate: 'You approve' },
+  page: { name: 'Page', what: 'The plugin’s landing page and thank-you page as drafts, then published', gate: 'You press Publish both' },
+  file: { name: 'Records', what: 'Drive folders, the Sheet row and the Notion row' },
+  followup: { name: 'Follow-ups', what: 'The pinned comment and the 24 h check, at their time' },
   package: { name: 'Captions', what: 'Captions, tags, comments and the slot', gate: 'You approve' },
   schedule: { name: 'Schedule', what: 'Zubi schedules it, or you do', gate: 'You confirm' },
 };

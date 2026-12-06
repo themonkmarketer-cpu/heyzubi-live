@@ -2,12 +2,17 @@
 // and the rules are the ones the series was made with by hand; docs in the series' private folder (see store.ts).
 
 /** Every stage any series can have, in pipeline order. A series runs its own list (series.json "stages"); Leo's is LEO_STAGES. */
-export const STAGES = ['story', 'script', 'cast', 'screens', 'keyframes', 'storyboard', 'render', 'review', 'lipsync', 'edit', 'cover', 'package', 'schedule'] as const;
+export const STAGES = ['story', 'script', 'cast', 'screens', 'keyframes', 'storyboard', 'render', 'review', 'lipsync', 'edit', 'cover', 'package', 'schedule',
+  // a showcase series (series.json kind "showcase": a featured channel, a Claude plugin and a long explainer); script, render and schedule are shared names
+  'reference', 'channel', 'plan', 'plugin', 'testrun', 'voice', 'build', 'covers', 'captions', 'page', 'file', 'followup'] as const;
 export type StageId = (typeof STAGES)[number];
 /** Leo's 24-Hour Fix, and every episode made before a series could choose its own stages. */
 export const LEO_STAGES: StageId[] = ['story', 'script', 'cast', 'screens', 'storyboard', 'render', 'review', 'edit', 'cover', 'package', 'schedule'];
 /** The stages this episode runs, in order (fixed when it was made). */
 export const stagesOf = (e: { stageList?: StageId[] }): StageId[] => (e.stageList?.length ? e.stageList : LEO_STAGES);
+/** A showcase episode's stages, in the order the series runs them (series.json "stages" may leave some out, never reorder). */
+export const SHOWCASE_STAGES: StageId[] = ['reference', 'channel', 'plan', 'plugin', 'testrun', 'script', 'voice', 'build', 'render', 'covers', 'captions', 'page', 'file', 'schedule', 'followup'];
+export const isShowcase = (e: { format?: string } | null | undefined): boolean => e?.format === 'showcase';
 
 /**
  * idle: something before it isn't finished · ready: can run · running · needs_you: waiting for the owner's decision ·
@@ -98,6 +103,10 @@ export interface Comment { id: string; at: number; text: string; part?: number; 
 export interface LedgerRow { at: number; what: string; provider: string; model?: string; task?: string; usd: number; estimate?: number; state: string; credits?: number }
 
 export interface Episode {
+  /** "showcase": a showcase series' episode (showcase.ts); none = a cartoon reel, as every episode before it. */
+  format?: 'showcase';
+  /** The showcase episode's own record (only when format is "showcase"). */
+  showcase?: ShowcaseRecord;
   /** The series it belongs to; none = Leo's 24-Hour Fix (every episode made before there were more). */
   series?: string;
   /** The stages it runs, from its series when it was made; none = Leo's (LEO_STAGES). */
@@ -149,3 +158,44 @@ export interface Keyframe { id: string; name: string; part: number; v: number; p
 export interface LipShot { part: number; shot: number; a: number; b: number; line: string; mode: 'lite' | 'basic'; state: 'cut' | 'submitted' | 'completed' | 'failed' | 'skipped'; clip?: string; audio?: string; task?: string; file?: string; usd?: number; estimate?: number; error?: string; tries?: number }
 
 export interface Slot { at: string; label: string; us: string; taken?: string }
+
+// ---------- a showcase episode (series.json kind "showcase"; CODE-SPEC of the series) ----------
+/** A featured-channel candidate, with its numbers as yt-dlp read them on the day. */
+export interface Candidate { name: string; handle?: string; url?: string; firstUpload?: string; videos?: number; views?: number; subscribers?: number | null; viewsPerDay?: number; top?: { title: string; views: number; url?: string }[]; format?: string; why?: string; recommended?: boolean; numbersAsOf?: string }
+export interface ShowcaseLine { n: number; chapter: string; hindi: string; onScreen: string; seconds?: number }
+/** A job the PC worker does for one stage (showcase_bridge.py pulls it, runs it with Claude Code, pushes the result). */
+export interface PcJob { id: string; stage: StageId; attempt: number; phase?: string; task?: string; state: 'pending' | 'taken' | 'done' | 'failed' | 'cancelled'; writtenAt: number; takenAt?: number; doneAt?: number; dry?: boolean; note?: string }
+export interface ShowcaseTask { kind: 'pin' | 'perf' | 'unshare'; due: number; state: 'waiting' | 'sent' | 'done' | 'failed'; job?: string; note?: string; at?: number }
+export interface ShowcaseRecord {
+  reference: { url: string; youPick?: boolean; transcript?: string; blueprint?: string; contactSheet?: string };
+  caseStudy?: string; candidates: Candidate[]; featured?: string; formatDoc?: string;
+  plan?: { pluginName: string; command: string; slug: string; mapping: Record<string, string>; topics: { title: string; why: string }[]; recommended: number; topic?: string; spend: { kieCredits: number; elevenChars: number; note: string } };
+  plugin?: { name: string; command: string; folder?: string; zip?: string; validated?: boolean };
+  testrun?: { video?: string; preview?: string; report?: string; credits?: { kie?: number; elevenChars?: number } };
+  script?: { title: string; keyword: string; question: string; lines: ShowcaseLine[]; approvedAt?: number };
+  voice?: { chars?: number; balanceBefore?: number | null; balanceAfter?: number | null; timeline?: string; files?: string[] };
+  render?: { final?: string; preview?: string; contactSheet?: string; seconds?: number; rounds: { at: number; notes: string; to: string }[] };
+  covers?: { youtube?: string; facebook?: string };
+  captions?: { youtubeTitle: string; youtubeDescription: string; tags: string[]; facebookTitle: string; facebookCaption: string; keywords: string[]; pinnedComment?: string };
+  page?: { url?: string; slug?: string; systemeId?: string; thankYouId?: string; paypal?: string; published?: boolean };
+  /** Where the file stage put things; the three links are temporary (anyone with the link) for the schedule, taken back by the unshare follow-up. */
+  records?: { drive?: string; videoUrl?: string; coverYoutubeUrl?: string; coverFacebookUrl?: string; sheetRow?: number; notion?: string };
+  posts?: { facebook?: { video?: string; post?: string; at?: string }; youtube?: { id?: string; at?: string } };
+  tasks: ShowcaseTask[];
+  /** The posting time the owner approved ("2026-12-08T19:00", IST). */
+  slot?: string | null;
+  /** The owner's decisions at each gate and the notes they sent back: the next job's inputs. */
+  decisions: Partial<Record<StageId, { at: number; words: string; pick?: string }>>;
+  notes: Partial<Record<StageId, string[]>>;
+  /** What the owner allows this episode to spend (kie credits, ElevenLabs characters); jobs carry it and never go above it. */
+  caps: { kieCredits: number; elevenChars: number };
+  spend: { kieCredits: number; elevenChars: number };
+  /** Each stage's files (inside the episode folder), its short report and its checks. */
+  files: Partial<Record<StageId, string[]>>;
+  reports: Partial<Record<StageId, string>>;
+  checks: Partial<Record<StageId, Check[]>>;
+  /** The PC job of each stage now (one at a time per episode). */
+  jobs: Partial<Record<StageId, PcJob>>;
+  /** Dry: PC jobs return a stand-in result, the writer isn't asked, nothing is voiced, posted or scheduled. For testing the flow. */
+  dry?: boolean;
+}

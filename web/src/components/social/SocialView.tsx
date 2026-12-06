@@ -102,12 +102,12 @@ function HomePage({ home, onOpen, onNew, onAuto, onKeys, onSeries, onManage, rel
         <div><h1>Reels Factory</h1><SeriesSwitch home={home} onPick={onSeries} onManage={onManage} /></div>
         <div className="social__acts">
           <button type="button" className="btn btn--secondary btn--sm" onClick={onKeys}><KeyRound size={14} aria-hidden /> Connections{!home.keys.topview && <i className="social__dot" aria-label="TopView key missing" />}</button>
-          <button type="button" className="btn btn--secondary btn--sm" disabled={!home.ready} onClick={onAuto} title="Start a new episode that Zubi takes from story to schedule by itself"><Rocket size={14} aria-hidden /> Autopilot</button>
+          {home.series?.kind !== 'showcase' && <button type="button" className="btn btn--secondary btn--sm" disabled={!home.ready} onClick={onAuto} title="Start a new episode that Zubi takes from story to schedule by itself"><Rocket size={14} aria-hidden /> Autopilot</button>}
           <button type="button" className="btn btn--primary btn--sm" disabled={!home.ready} onClick={onNew}><Plus size={14} aria-hidden /> New episode</button>
         </div>
       </header>
-      {!home.ready && <SetupCard home={home} onManage={onManage} onKeys={onKeys} reload={reload} />}
-      {home.ready && !home.keys.topview && <div className="social__note is-warn"><AlertTriangle size={16} aria-hidden /><span>TopView has no key here yet. Stories and scripts work; pictures, voices’ upload and renders need it.</span><button type="button" className="link-btn" onClick={onKeys}>Add it</button></div>}
+      {(!home.ready || (home.series?.kind === 'showcase' && home.show?.setup.some((i) => !i.done && !i.optional))) && <SetupCard home={home} onManage={onManage} onKeys={onKeys} reload={reload} />}
+      {home.ready && !home.keys.topview && home.series?.kind !== 'showcase' && <div className="social__note is-warn"><AlertTriangle size={16} aria-hidden /><span>TopView has no key here yet. Stories and scripts work; pictures, voices’ upload and renders need it.</span><button type="button" className="link-btn" onClick={onKeys}>Add it</button></div>}
       <section className="social__cards">
         <div className="scard"><b>{waiting.length}</b><span>waiting for you</span></div>
         <div className="scard"><b>{working.length}</b><span>working now</span></div>
@@ -115,7 +115,7 @@ function HomePage({ home, onOpen, onNew, onAuto, onKeys, onSeries, onManage, rel
         <div className="scard is-wide"><b>{nextFree ? nextFree.label : 'None'}</b><span>next free slot{nextFree ? ` · ${nextFree.us}` : ''}</span></div>
       </section>
 
-      <HomeTabs home={home} onOpen={onOpen} reload={reload} first={{ label: 'Video generation', count: live.length, body: live.length === 0 ? <div className="social__empty"><Clapperboard size={26} aria-hidden /><b>No episode is being made here yet</b><span>Start Episode {home.next}: you get four stories to pick from in about a minute.</span><button type="button" className="btn btn--primary btn--sm" disabled={!home.ready} onClick={onNew}>New episode</button></div>
+      <HomeTabs home={home} onOpen={onOpen} reload={reload} first={{ label: 'Video generation', count: live.length, body: live.length === 0 ? <div className="social__empty"><Clapperboard size={26} aria-hidden /><b>No episode is being made here yet</b><span>{home.series?.kind === 'showcase' ? `Start Episode ${home.next} from a Mahesh reel: the PC worker reads it, then finds the featured channels for you to pick.` : `Start Episode ${home.next}: you get four stories to pick from in about a minute.`}</span><button type="button" className="btn btn--primary btn--sm" disabled={!home.ready} onClick={onNew}>New episode</button></div>
         : (
           <ul className="social__list">
             {live.map((e) => {
@@ -141,7 +141,35 @@ function HomePage({ home, onOpen, onNew, onAuto, onKeys, onSeries, onManage, rel
   );
 }
 
+/** A showcase series' new episode: the Mahesh reel it starts from (or "you pick"), and whether it is a dry run. */
+function NewShowcase({ home, onClose, onMade }: { home: Home; onClose: () => void; onMade: (id: string) => void }) {
+  const [ref, setRef] = useState('');
+  const [dry, setDry] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const close = useCallback(() => onClose(), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const go = async () => { setBusy(true); setErr(null); try { const r = await socialApi.create({ brief: '', hookStyle: '', reference: ref.trim() || 'you pick', dry }); onMade(r.episode.id); } catch (e) { setErr((e as Error).message); setBusy(false); } };
+  return (
+    <Modal onClose={close} className="social-modal" label="New episode">
+      <form onSubmit={(e) => { e.preventDefault(); if (!busy) void go(); }}>
+        <div className="modal__header"><div className="modal__title">Episode {home.next}</div><button type="button" className="modal__close" onClick={close} aria-label="Close"><Icon name="close" size={14} opacity={0.68} /></button></div>
+        <div className="social-modal__body">
+          <label className="sfield"><span>Mahesh’s reel</span><input className="text-input" value={ref} maxLength={300} placeholder="https://www.facebook.com/reel/… (empty: the PC picks his next one)" onChange={(e) => setRef(e.target.value)} /></label>
+          <label className="sfield"><span><input type="checkbox" checked={dry} onChange={(e) => setDry(e.target.checked)} /> Dry run</span><small className="social__fine">Walks every step with stand-in results: nothing is voiced, spent, published or scheduled. To try the flow.</small></label>
+          <p className="social__fine">The PC worker reads the reel first, then finds two or three featured channels for you to pick. Every gate stops for you; nothing is spent above the caps you set at the plan.</p>
+          {err && <div className="card__error">{err}</div>}
+        </div>
+        <div className="modal__footer"><button type="button" className="btn btn--secondary btn--sm" onClick={close}>Cancel</button><button type="submit" className="btn btn--primary btn--sm" disabled={busy}>{busy ? 'Starting…' : 'Start'}</button></div>
+      </form>
+    </Modal>
+  );
+}
+
 function NewEpisode({ home, auto: onAuto = false, onClose, onMade }: { home: Home; auto?: boolean; onClose: () => void; onMade: (id: string) => void }) {
+  if (home.series?.kind === 'showcase') return <NewShowcase home={home} onClose={onClose} onMade={onMade} />;
+  return <NewCartoon home={home} auto={onAuto} onClose={onClose} onMade={onMade} />;
+}
+function NewCartoon({ home, auto: onAuto = false, onClose, onMade }: { home: Home; auto?: boolean; onClose: () => void; onMade: (id: string) => void }) {
   const [brief, setBrief] = useState('');
   const [hook, setHook] = useState('');
   const [auto, setAuto] = useState<'off' | 'real' | 'dry'>(onAuto ? 'real' : 'off');

@@ -15,7 +15,7 @@ import { probe, py } from './media.js';
 import { buildScreens } from './screens.js';
 import { addCover, approve, blocked, changeCut, isRunning, left, mouthCheck, pickVersion, quoteRender, quoteRetake, rebuildPrompts, recheck, retake, revoice, start, stop } from './stages.js';
 import { ensureDir, epFile, events, getEpisode, inSeries, seriesOf, log, ownerOf, patch, ReelError, series, seriesDir, slots, spent } from './store.js';
-import { STAGES, stagesOf, type Episode, type StageId } from './types.js';
+import { isShowcase, STAGES, stagesOf, type Episode, type StageId } from './types.js';
 import { studioReady, studioState } from './studio.js';
 import { askJson } from './writer.js';
 
@@ -557,12 +557,12 @@ export type AutoTab = 'story' | 'script' | 'cast' | 'screens' | 'storyboard' | '
 export const AUTO_TABS: AutoTab[] = ['story', 'script', 'cast', 'screens', 'storyboard', 'render', 'cover', 'schedule'];
 const AUTO_NAME: Record<AutoTab, string> = { story: 'Story', script: 'Script', cast: 'Cast', screens: 'Screens', storyboard: 'Storyboard', render: 'Render', cover: 'Cover', schedule: 'Schedule' };
 // keyframes sit on the Storyboard tab and the lip sync on the Render tab (a series that has them; Leo's don't).
-const TAB_OF: Record<StageId, number> = { story: 0, script: 1, cast: 2, screens: 3, keyframes: 4, storyboard: 4, render: 5, review: 5, lipsync: 5, edit: 5, cover: 6, package: 6, schedule: 7 };
+const TAB_OF: Partial<Record<StageId, number>> = { story: 0, script: 1, cast: 2, screens: 3, keyframes: 4, storyboard: 4, render: 5, review: 5, lipsync: 5, edit: 5, cover: 6, package: 6, schedule: 7 };
 /** The step each answer sets going. */
 const LEADS: Record<string, number> = { story: 1, script: 2, cast: 3, storyboard: 5, cut: 6, cover: 6, captions: 7, schedule: 7, screens: 4, keyframes: 5, part: 5, lipsync: 5 };
 const GATE_STAGE: Record<string, StageId> = { story: 'story', script: 'script', cast: 'cast', storyboard: 'storyboard', cut: 'edit', cover: 'cover', captions: 'package', schedule: 'schedule', screens: 'screens', keyframes: 'keyframes', part: 'render', lipsync: 'lipsync' };
 const STAGE_NAME: Partial<Record<StageId, string>> = { review: 'The check of the parts', edit: 'The cut', package: 'Captions', keyframes: 'Keyframes', lipsync: 'Lip sync' };
-const autoStageName = (s: StageId) => STAGE_NAME[s] ?? AUTO_NAME[AUTO_TABS[TAB_OF[s]]];
+const autoStageName = (s: StageId) => STAGE_NAME[s] ?? AUTO_NAME[AUTO_TABS[TAB_OF[s] ?? 0]];
 const autoSay = (id: string, m: string, o: { step?: boolean; error?: boolean } = {}) => add(id, thread(id), 'agent', `**Autopilot:** ${m}`, o);
 function autoEnd(id: string, why: string, error = false) {
   patch(id, (x) => { if (x.autopilot) { x.autopilot.on = false; x.autopilot.endedAt = now(); x.autopilot.result = why; } });
@@ -693,6 +693,7 @@ async function watchSchedule(id: string, dry: boolean) {
 export async function startAutopilot(id: string, o: { from: string; to: string; dry: boolean }): Promise<string> {
   const f = AUTO_TABS.indexOf(o.from as AutoTab), t = AUTO_TABS.indexOf(o.to as AutoTab);
   if (f < 0 || t < 0 || f > t) throw new ReelError('Pick where the autopilot starts and where it ends, the start first.');
+  if (isShowcase(getEpisode(id))) throw new ReelError('A showcase episode has no autopilot: every gate stops for you.');
   if (getEpisode(id)?.autopilot?.on) throw new ReelError('The autopilot is on already.');
   if (working.has(id)) throw new ReelError(`${agentName()} is still working on a message. Wait, or stop it.`);
   ensureAsk(id);
@@ -700,7 +701,7 @@ export async function startAutopilot(id: string, o: { from: string; to: string; 
   const g = (openAsks(id)[0] ?? []).find((x) => GATES.includes(x.ask.kind as any));
   const first = stagesOf(e).find((s) => e.stages[s].status !== 'done');
   if (!first && !g) throw new ReelError('Every step of this episode is done already.');
-  const at = g ? (g.ask.kind === 'again' ? TAB_OF[g.ask.args.stage as StageId] : LEADS[g.ask.kind]) : TAB_OF[run ?? first!];
+  const at = (g ? (g.ask.kind === 'again' ? TAB_OF[g.ask.args.stage as StageId] : LEADS[g.ask.kind]) : TAB_OF[run ?? first!]) ?? 0;
   if (at < f) throw new ReelError(`${AUTO_NAME[AUTO_TABS[at]]} isn’t done yet, so the autopilot can’t start at ${AUTO_NAME[o.from as AutoTab]}. Start it at ${AUTO_NAME[AUTO_TABS[at]]}, or finish that first.`);
   if (at > t) throw new ReelError(`This episode is past ${AUTO_NAME[o.to as AutoTab]} already.`);
   patch(id, (x) => { x.autopilot = { on: true, from: o.from, to: o.to, dry: !!o.dry, startedAt: now(), tries: {} }; });

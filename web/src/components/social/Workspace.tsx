@@ -12,7 +12,7 @@ import '../../styles/social-work.css';
  * One episode's workspace: the script, the storyboard and the editor as sections, the stages behind "Steps", and floating
  * windows for the video, the session with the agent, and every new render as it arrives.
  */
-export const ICONS: Record<StageId, typeof Film> = { story: Lightbulb, script: PenLine, cast: Users, screens: MonitorSmartphone, keyframes: ImageIcon, storyboard: LayoutTemplate, render: Film, review: BadgeCheck, lipsync: BadgeCheck, edit: Scissors, cover: ImageIcon, package: Captions, schedule: CalendarClock };
+export const ICONS: Partial<Record<StageId, typeof Film>> = { story: Lightbulb, script: PenLine, cast: Users, screens: MonitorSmartphone, keyframes: ImageIcon, storyboard: LayoutTemplate, render: Film, review: BadgeCheck, lipsync: BadgeCheck, edit: Scissors, cover: ImageIcon, package: Captions, schedule: CalendarClock };
 export const WORD: Record<StageStatus, string> = { idle: 'Not yet', ready: 'Ready', running: 'Working', needs_you: 'Needs you', done: 'Done', failed: 'Stopped', stale: 'Out of date' };
 const when = (t: number) => new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 export type Act = (fn: () => Promise<unknown>, follow?: boolean) => Promise<void>;

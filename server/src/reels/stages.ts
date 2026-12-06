@@ -19,6 +19,8 @@ import { buildOwnEdit } from './own-edit.js';
 import { drawKeyframes, lipsync, ownQuote, ownStoryboard, partSeconds, refreshPart } from './own-render.js';
 import { ownWay, recordLines, recordsLines, retime, scriptChecks as ownScriptChecks, scriptShape as ownScriptShape, seriesMember, tidyScript } from './own.js';
 import { accounts, ensureTopviewFunds, waChats } from './poster.js';
+import { resumeShowcase, showcaseApprove, showcaseRun } from './showcase.js';
+import { isShowcase } from './types.js';
 
 const running = new Map<string, { stage: StageId; ctrl: AbortController }>();
 /** Told when a step starts, waits for the owner or stops (flow.ts puts it in the Zubi window). */
@@ -44,8 +46,9 @@ export function finish(id: string, stage: StageId, approval?: string) {
   if (approval) log(id, stage, 'approve', approval);
   const e = getEpisode(id)!;
   const n = nextStage(e, stage);
-  if (n && ['ready', 'stale'].includes(e.stages[n].status) && n !== 'schedule') void start(id, n).catch(() => {});
-  if (n === 'schedule') { patch(id, (x) => { if (['ready', 'idle', 'stale'].includes(x.stages.schedule.status)) x.stages.schedule.status = 'needs_you'; }); tell(id, 'schedule', 'needs'); }
+  // a showcase episode's schedule step first proposes the time (its own gate); Leo's waits for the owner here
+  if (n && ['ready', 'stale'].includes(e.stages[n].status) && (n !== 'schedule' || isShowcase(e))) void start(id, n).catch(() => {});
+  if (n === 'schedule' && !isShowcase(e)) { patch(id, (x) => { if (['ready', 'idle', 'stale'].includes(x.stages.schedule.status)) x.stages.schedule.status = 'needs_you'; }); tell(id, 'schedule', 'needs'); }
 }
 const needYou = (id: string, stage: StageId) => { patch(id, (e) => { e.stages[stage].status = 'needs_you'; e.stages[stage].endedAt = now(); delete e.stages[stage].progress; delete e.stages[stage].error; }); tell(id, stage, 'needs'); };
 
@@ -65,7 +68,7 @@ export async function start(id: string, stage: StageId, opts: Record<string, any
   if (!e) throw new ReelError('That episode is gone.');
   const why = blocked(e, stage);
   if (why) throw new ReelError(why);
-  const run = RUN[stage];
+  const run = isShowcase(e) ? showcaseRun(stage) : RUN[stage];
   if (!run) throw new ReelError('That stage has nothing to run.');
   const ctrl = new AbortController();
   running.set(id, { stage, ctrl });
@@ -73,13 +76,13 @@ export async function start(id: string, stage: StageId, opts: Record<string, any
   log(id, stage, 'run', 'Started');
   tell(id, stage, 'started');
   void (async () => {
-    let done = false;
+    let done: boolean | 'approved' = false;
     try {
       try { done = await run(id, ctrl.signal, opts); }
       catch (err) {
         // A new TopView key can be a new workspace, where the files sent by reference don't exist: they are uploaded there
         // once from their local copies, then the step runs again (the render does this for itself, part by part).
-        if (stage === 'render' || ctrl.signal.aborted || !WORKSPACE.test(String((err as Error)?.message ?? err))) throw err;
+        if (stage === 'render' || isShowcase(e) || ctrl.signal.aborted || !WORKSPACE.test(String((err as Error)?.message ?? err))) throw err;
         await rehomeAssets(id, (t) => say(id, stage, t));
         done = await run(id, ctrl.signal, opts);
       }
@@ -91,7 +94,8 @@ export async function start(id: string, stage: StageId, opts: Record<string, any
       return;
     } finally { running.delete(id); }
     // A series with its own gates stops at each of them, even where the step itself would go on (Leo's have none: each step decides).
-    try { if (done && !gated(stage)) finish(id, stage); else needYou(id, stage); } catch { /* deleted */ }
+    // 'approved': the run was the owner's approved action itself (a showcase page publishing, the schedule), so the stage is done
+    try { if (done === 'approved') finish(id, stage, getEpisode(id)?.showcase?.decisions[stage]?.words || 'Approved'); else if (done && !gated(stage)) finish(id, stage); else needYou(id, stage); } catch { /* deleted */ }
   })();
 }
 /** Work that isn't a step's own run (scheduling) holds the episode the same way: nothing else changes it meanwhile. */
@@ -106,7 +110,7 @@ export function stop(id: string): boolean { const r = running.get(id); if (!r) r
 
 // ---------- writing ----------
 // breakouts.md: what the series' own numbers say makes an episode travel (hook shape, payback); a series without one skips it
-const RULES = () => ['foundation.md', 'characters.md', 'rules.md', 'breakouts.md'].map((f) => seriesText(f)).filter(Boolean).join('\n\n---\n\n');
+const RULES = () => (series().docs?.length ? series().docs! : ['foundation.md', 'characters.md', 'rules.md', 'breakouts.md']).map((f) => seriesText(f)).filter(Boolean).join('\n\n---\n\n');
 const pastList = () => series().history.map((h) => `Ep ${h.num} “${h.title}”: ${h.trade}; AI Employee ${h.aiEmployee}; cast ${h.cast.join(', ')}; hook: ${h.hook.join(' / ')}`).join('\n');
 const HEAD = () => `You are the head writer of the cartoon reel series “${series().name}” (${series().handle}). ${audience()} The series bible below is binding; where it disagrees with your instinct, the bible wins. Never invent abilities for an AI Employee: it only does what a texting or Telegram assistant really can (text the shop's own customers, read a list the owner gave it, answer from it, remind, sort, report), and the owner approves anything risky. Original characters only, no real people, no brands.\n\n# SERIES BIBLE\n${RULES()}`;
 
@@ -913,6 +917,7 @@ export function approve(id: string, stage: StageId, b: Record<string, any>) {
   const st = e.stages[stage];
   if (st.status !== 'needs_you') throw new ReelError('There is nothing to approve in that stage right now.');
   const words = String(b.words ?? '').trim().slice(0, 200);
+  if (isShowcase(e)) return showcaseApprove(id, stage, b);
   switch (stage) {
     case 'story': {
       const own = String(b.custom ?? '').trim();
@@ -1133,6 +1138,7 @@ function resumeOne(e: Episode) {
   {
     const s = stagesOf(e).find((x) => e.stages[x].status === 'running');
     if (!s) return;
+    if (isShowcase(e)) return resumeShowcase(e, s);
     if (s === 'schedule') {
       patch(e.id, (x) => { x.stages.schedule.status = 'needs_you'; delete x.stages.schedule.progress; for (const [k, r] of Object.entries(x.schedule.results)) if (r.status === 'asked') x.schedule.results[k] = { status: 'failed', at: now(), note: 'HeyZubi restarted while this was being scheduled. Say “schedule” again: what is scheduled already is found and not done twice.' }; });
       return;

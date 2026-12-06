@@ -7,6 +7,7 @@ interface P { ep: Episode; slots: Slot[]; busy: boolean; act: Act; keys?: Home['
 
 export function StagePanel({ stage, ...p }: P & { stage: StageId }) {
   const C = PANELS[stage];
+  if (!C) return null;
   return <C {...p} />;
 }
 
@@ -448,4 +449,4 @@ function Schedule({ ep, busy, act, slots }: P) {
   );
 }
 
-const PANELS: Record<StageId, (p: P) => ReactNode> = { story: Story, script: ScriptPanel, cast: CastPanel, screens: Screens, keyframes: Keyframes, storyboard: Storyboard, render: (p: P) => (p.ep.stageList ? <RenderOwn {...p} /> : <Render {...p} />), review: ReviewPanel, lipsync: LipSync, edit: EditPanel, cover: Cover, package: Package, schedule: Schedule };
+const PANELS: Partial<Record<StageId, (p: P) => ReactNode>> = { story: Story, script: ScriptPanel, cast: CastPanel, screens: Screens, keyframes: Keyframes, storyboard: Storyboard, render: (p: P) => (p.ep.stageList ? <RenderOwn {...p} /> : <Render {...p} />), review: ReviewPanel, lipsync: LipSync, edit: EditPanel, cover: Cover, package: Package, schedule: Schedule };
