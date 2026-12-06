@@ -14,7 +14,8 @@ import { buildScreens } from './screens.js';
 import { allEpisodes, ensureDir, epDir, epFile, formula, inSeries, seriesEpisodes, seriesOf, getEpisode, getKey, listEpisodes, log, ownerOf, patch, ReelError, series, seriesDir, seriesText, slots, spent } from './store.js';
 import { stagesOf, type CastMember, type Episode, type PartReview, type Probe, type RenderVersion, type Script, type Shot, type StageId, type StoryOption } from './types.js';
 import { askJson, autocomplete } from './writer.js';
-import { audience, gated, hasPlatformRule, isEnglish, platformsFor, pronunciationText, searchLocale } from './profile.js';
+import { audience, gated, hasPlatformRule, partsConf, isEnglish, platformsFor, pronunciationText, searchLocale } from './profile.js';
+import { drawKeyframes, lipsync, ownQuote, ownStoryboard, partSeconds, refreshPart } from './own-render.js';
 import { ownWay, recordLines, recordsLines, retime, scriptChecks as ownScriptChecks, scriptShape as ownScriptShape, seriesMember, tidyScript } from './own.js';
 import { ensureTopviewFunds } from './poster.js';
 
@@ -531,12 +532,13 @@ async function renderOne(id: string, part: number, kind: 'part' | 'shot', o: { s
     if (kind === 'part' && prompt.length + (o.note ?? '').length > 7500) throw new ReelError(`Part ${part}’s prompt is ${prompt.length.toLocaleString()} characters and the limit is 7,500. Nothing was sent. Shorten a few pictures or props (the Session can do it), then try again.`);
     const video = e.render.provider !== 'kie' && videoKey(e.script!, e.cast, part, o.shot) !== formula().roles.closer ? await leadClip(id, o.stage, o.signal) : series().refVideoAsset;
     if (kind === 'part') { await testShot(id, part, video, { signal: o.signal, stage: o.stage, anyway: o.anyway }); e = getEpisode(id)!; }
-    const body = kind === 'shot' ? retakeBody(e, part, o.shot!, o.note ?? '', refs, video).body : videoBody(o.note ? `${prompt}\n\nMake sure: ${o.note}` : prompt, refs, video);
+    // a series made its own way renders each part at its own length (13 to 20 s for Bohratoons); Leo's are 30 s
+    const body = kind === 'shot' ? retakeBody(e, part, o.shot!, o.note ?? '', refs, video).body : videoBody(o.note ? `${prompt}\n\nMake sure: ${o.note}` : prompt, refs, video, ownWay() ? partSeconds(e.script!, part) : 30);
     v = { v: n, kind, provider: e.render.provider, state: 'quoted', at: now(), key: idem, ...(o.shot ? { shot: o.shot } : {}), ...(o.note ? { note: o.note } : {}) } as RenderVersion;
     patch(id, (x) => { x.render.parts[part - 1].versions.push(v!); });
     say(id, o.stage, kind === 'shot' ? `Part ${part}, shot ${o.shot}: sending` : `Part ${part}: sending`);
     let sub: { task: string; estimate: number };
-    try { sub = e.render.provider === 'kie' ? await kieSubmit(body, left(e), idem) : e.render.provider === 'higgsfield' ? await hfVideoSubmit(body, left(e), idem) : await tvSubmit(MODEL_VIDEO, body, idem, left(e)); }
+    try { sub = e.render.provider === 'kie' ? await kieSubmit(body, left(e), idem, kieRenderOpts()) : e.render.provider === 'higgsfield' ? await hfVideoSubmit(body, left(e), idem) : await tvSubmit(MODEL_VIDEO, body, idem, left(e)); }
     catch (err) { patch(id, (x) => { const q = x.render.parts[part - 1].versions.find((z) => z.v === n)!; q.state = 'failed'; q.error = (err as Error).message; }); throw err; }
     v = patch(id, (x) => { const q = x.render.parts[part - 1].versions.find((z) => z.v === n)!; q.state = 'submitted'; q.task = sub.task; q.estimate = sub.estimate; x.ledger.push({ at: now(), what: kind === 'shot' ? `Part ${part} shot ${o.shot} retake` : `Part ${part} v${n}`, provider: x.render.provider, model: x.render.provider === 'higgsfield' ? `Seedance 2.5 (${HF_VIDEO}), 480p` : 'Seedance 2.5, 480p', task: sub.task, usd: 0, estimate: sub.estimate, state: 'submitted' }); }).render.parts[part - 1].versions.find((z) => z.v === n)!;
     log(id, o.stage, 'spend', `${kind === 'shot' ? `Part ${part} shot ${o.shot}` : `Part ${part}`}: ${GEN_NAME[e.render.provider]} job started, about $${sub.estimate.toFixed(2)}`);
@@ -555,8 +557,11 @@ async function renderOne(id: string, part: number, kind: 'part' | 'shot', o: { s
   e = getEpisode(id)!;
   const rel = kind === 'shot' ? `renders/p${part}s${o.shot}-v${vn}.mp4` : `renders/part${part}-v${vn}.mp4`;
   await download(res.outputs[0], epFile(e, rel));
-  setV((q) => { q.state = 'completed'; q.file = rel; q.usd = res.usd; delete q.error; }, res.usd, 'completed');
-  if (kind === 'part') patch(id, (x) => { x.render.parts[part - 1].picked = vn; x.review[part - 1] = null; x.render.parts[part - 1].versions.forEach((q) => { if (q.kind === 'shot') q.note = `[off] ${q.note ?? ''}`; }); });
+  // kie's last frame of a part: the next part carries on from it (a series that asks for it, render.returnLastFrame)
+  let last: string | undefined;
+  if (res.last && kind === 'part') { try { last = `renders/part${part}-v${vn}-last.jpg`; await download(res.last, epFile(e, last)); } catch { last = undefined; } }
+  setV((q) => { q.state = 'completed'; q.file = rel; q.usd = res.usd; delete q.error; if (last) q.last = last; }, res.usd, 'completed');
+  if (kind === 'part') patch(id, (x) => { x.render.parts[part - 1].picked = vn; delete x.render.parts[part - 1].approvedAt; x.review[part - 1] = null; x.render.parts[part - 1].versions.forEach((q) => { if (q.kind === 'shot') q.note = `[off] ${q.note ?? ''}`; }); });
   log(id, o.stage, 'info', `${kind === 'shot' ? `Part ${part} shot ${o.shot}` : `Part ${part}`} is ready ($${res.usd.toFixed(2)})`);
 }
 /**
@@ -602,7 +607,37 @@ async function rehomeAssets(id: string, tell: (t: string) => void): Promise<void
 }
 const WORKSPACE = /MEDIA_NOT_FOUND|unavailable in this workspace/i;
 
+/** kie's model, last frame and credits per second, from the series (none for Leo: its kie fallback stays as it was). */
+const kieRenderOpts = () => { const r = ownWay() ? series().render : undefined; return r ? { model: r.model, lastFrame: !!r.returnLastFrame, creditsPerSecond: r.creditsPerSecond } : {}; };
+/**
+ * A series made its own way renders its parts in order, Part 1 first, each from its keyframes, the end of the part
+ * before it, the sheets and its own recorded dialogue. With parts.gateEach one part is rendered per run, and the next
+ * only after the owner approved this one (approve 'render').
+ */
+async function runRenderOwn(id: string, signal: AbortSignal, opts: Record<string, any>): Promise<boolean> {
+  const e = getEpisode(id)!, each = partsConf().gateEach;
+  const want: number[] = opts.part ? [Number(opts.part)] : e.render.parts.map((_, i) => i + 1).filter((p) => e.render.parts[p - 1].picked === null);
+  for (const p of want) {
+    const before = getEpisode(id)!.render.parts[p - 2];
+    if (each && before && !before.approvedAt) throw new ReelError(`Approve Part ${p - 1} first: each part is approved before the next is rendered.`);
+    refreshPart(id, p);
+    await renderOne(id, p, 'part', { signal, note: opts.note, stage: 'render', anyway: true });
+    if (each) return true; // one part, then the owner's look (render is one of the series' gates)
+  }
+  return true;
+}
+async function runKeyframes(id: string, signal: AbortSignal, opts: Record<string, any>): Promise<boolean> {
+  await drawKeyframes(id, signal, (t) => say(id, 'keyframes', t), () => left(getEpisode(id)!), { scene: opts.scene ? String(opts.scene) : undefined, note: opts.note ? String(opts.note) : undefined });
+  await ownStoryboard(id, signal, (t) => say(id, 'keyframes', t));
+  return false; // the owner looks at every still and approves the render's price
+}
+async function runLipsync(id: string, signal: AbortSignal): Promise<boolean> {
+  const r = await lipsync(id, signal, (t) => say(id, 'lipsync', t), () => left(getEpisode(id)!));
+  log(id, 'lipsync', 'info', `Lip sync: ${r.done} shots synced${r.failed ? `, ${r.failed} not` : ''}`);
+  return !r.failed;
+}
 async function runRender(id: string, signal: AbortSignal, opts: Record<string, any>): Promise<boolean> {
+  if (ownWay()) return runRenderOwn(id, signal, opts);
   const e = getEpisode(id)!;
   // Part 2 first, then Part 1 with the lead's clip from it. One at a time also keeps each price check against what is really left.
   const want: number[] = opts.part ? [Number(opts.part)] : [2, 1].filter((p) => e.render.parts[p - 1].picked === null);
@@ -690,6 +725,7 @@ async function partQuote(by: Gen, body: any): Promise<{ estimate: number; worst:
 export async function quoteRender(id: string, parts: number[]): Promise<number> {
   const e = getEpisode(id)!;
   if (!e.storyboard) throw new ReelError('Build the storyboard first.');
+  if (ownWay()) return ownQuote(e, parts);
   let n = 0;
   for (const p of parts) {
     n += (await partQuote(e.render.provider, videoBody(e.storyboard.prompts[p - 1], partRefs(e, p), videoNow(e, p)))).worst;
@@ -860,7 +896,7 @@ export function writePack(e: Episode): string {
 }
 
 const RUN: Partial<Record<StageId, (id: string, signal: AbortSignal, opts: Record<string, any>) => Promise<boolean>>> = {
-  story: runStory, script: runScript, cast: runCast, screens: (id) => runScreens(id), storyboard: (id) => runStoryboard(id), render: runRender, review: runReview, edit: runEdit, cover: runCover, package: (id, signal) => runPackage(id, signal),
+  story: runStory, script: runScript, cast: runCast, screens: (id) => runScreens(id), storyboard: (id) => runStoryboard(id), render: runRender, review: runReview, edit: runEdit, keyframes: runKeyframes, lipsync: (id, signal) => runLipsync(id, signal), cover: runCover, package: (id, signal) => runPackage(id, signal),
 };
 
 // ---------- the owner's decisions ----------
@@ -893,6 +929,29 @@ export function approve(id: string, stage: StageId, b: Record<string, any>) {
       if (e.cast.some((c) => c.kind !== 'series' && c.kind !== 'described' && !c.imageAsset)) throw new ReelError('Someone still has no picture.');
       patch(id, (x) => { x.cast.forEach((c) => { c.approved = true; }); });
       return finish(id, 'cast', words || 'Characters and voices approved');
+    }
+    case 'keyframes': {
+      // the render's price is approved here, where a series draws keyframes instead of a storyboard
+      const bad = musts(e.storyboard?.checks ?? []);
+      if (bad.length) throw new ReelError(bad.map((c) => `${c.label}${c.detail ? ` (${c.detail})` : ''}`).join('; '));
+      if (!e.keyframes?.some((k) => k.state === 'completed')) throw new ReelError('There are no keyframes yet.');
+      const ok = Number(b.confirmUsd), q = e.storyboard?.quoteUsd ?? null;
+      if (q === null) throw new ReelError('There is no price for the render yet: run the keyframes again.');
+      if (!(ok >= q - 0.005)) throw new ReelError(`The parts are quoted at up to $${q.toFixed(2)}. Approve that amount to start.`);
+      if (q > left(e) + 0.005) throw new ReelError(`That is above what’s left of this episode’s limit ($${left(e).toFixed(2)}). Raise the limit first.`);
+      return finish(id, 'keyframes', words || `Keyframes approved; render the parts one at a time for up to $${q.toFixed(2)}`);
+    }
+    case 'render': {
+      // each part approved before the next is rendered (series.json parts.gateEach)
+      const n = Number(b.part) || e.render.parts.findIndex((p) => p.picked !== null && !p.approvedAt) + 1, pr = e.render.parts[n - 1];
+      if (!pr || pr.picked === null) throw new ReelError(`Part ${n || ''} isn’t rendered yet.`);
+      patch(id, (x) => { x.render.parts[n - 1].approvedAt = now(); });
+      log(id, 'render', 'approve', words || `Part ${n} approved`);
+      const x = getEpisode(id)!;
+      if (x.render.parts.every((p) => p.picked !== null && p.approvedAt)) return finish(id, 'render', words || `All ${x.render.parts.length} parts approved`);
+      patch(id, (q) => { q.stages.render.status = 'ready'; });
+      void start(id, 'render').catch((err) => log(id, 'render', 'error', (err as Error).message));
+      return;
     }
     case 'storyboard': {
       const bad = musts(e.storyboard?.checks ?? []);
@@ -935,6 +994,8 @@ export function approve(id: string, stage: StageId, b: Record<string, any>) {
 export async function quoteRetake(id: string, part: number, shot?: number, note = ''): Promise<{ usd: number; left: number }> {
   const e = getEpisode(id)!;
   if (!e.storyboard) throw new ReelError('Build the storyboard first.');
+  // a series made its own way retakes whole parts on kie, at its own credits per second
+  if (ownWay()) { if (shot) throw new ReelError('Retake the whole part: this series renders parts, not single shots.'); return { usd: ownQuote(e, [part]), left: left(e) }; }
   recastBlock(e, part, shot);
   const refs = partRefs(e, part);
   const body = shot ? retakeBody(e, part, shot, note, refs, videoNow(e, part, shot)).body : videoBody(note ? `${e.storyboard.prompts[part - 1]}\n\nMake sure: ${note}` : e.storyboard.prompts[part - 1], refs, videoNow(e, part));
@@ -956,8 +1017,9 @@ export async function retake(id: string, o: { part: number; shot?: number; note:
   const q = await quoteRetake(id, o.part, o.shot, o.note);
   if (!(o.confirmUsd >= q.usd - 0.005)) throw new ReelError(`That retake is now quoted at up to $${q.usd.toFixed(2)}. Approve that amount to start.`);
   if (q.usd > left(e) + 0.005) throw new ReelError(`That is above what’s left of this episode’s limit ($${left(e).toFixed(2)}).`);
-  if (!e.stages.storyboard.approvedAt && e.render.parts.some((p) => p.picked === null)) throw new ReelError('Approve the storyboard first.');
-  const at: StageId = e.render.parts.some((p) => p.picked === null) ? 'render' : 'review';
+  const priced: StageId = stagesOf(e).includes('storyboard') ? 'storyboard' : 'keyframes', own = ownWay();
+  if (!e.stages[priced].approvedAt && e.render.parts.some((p) => p.picked === null)) throw new ReelError(`Approve the ${priced} first.`);
+  const at: StageId = own || e.render.parts.some((p) => p.picked === null) ? 'render' : 'review';
   log(id, at, 'approve', `Retake approved: part ${o.part}${o.shot ? `, shot ${o.shot}` : ''}, up to $${q.usd.toFixed(2)}${o.note ? `. “${o.note}”` : ''}`);
   const ctrl = new AbortController();
   running.set(id, { stage: at, ctrl });
@@ -967,6 +1029,8 @@ export async function retake(id: string, o: { part: number; shot?: number; note:
       await renderOne(id, o.part, o.shot ? 'shot' : 'part', { shot: o.shot, note: o.note, signal: ctrl.signal, stage: at, anyway: o.anyway });
       if (at === 'render') {
         // a part is still missing: the stage waits for it, with the owner's own click
+        // a series made its own way: the retaken part waits for the owner's look again, before anything after it
+        if (own) { patch(id, (x) => { cascade(x, 'render'); delete x.render.parts[o.part - 1].approvedAt; }); needYou(id, 'render'); return; }
         if (!o.shot) { const rv = await reviewPart(getEpisode(id)!, o.part, { signal: ctrl.signal, say: (t) => say(id, at, t) }); patch(id, (x) => { x.review[o.part - 1] = { ...rv, notes: ['[again]'] }; }); await mouthCheck(id, o.part, ctrl.signal, (t) => say(id, at, t)).catch(() => {}); }
         patch(id, (x) => { x.stages.render.status = x.render.parts.every((p) => p.picked !== null) ? 'done' : 'ready'; x.stages.render.endedAt = now(); delete x.stages.render.progress; if (x.stages.render.status === 'done' && x.stages.review.status === 'idle') x.stages.review.status = 'ready'; });
         const q = getEpisode(id)!;
@@ -1036,13 +1100,17 @@ export async function importPart(id: string, part: number, tmp: string) {
   const e = getEpisode(id)!;
   if (running.has(id)) throw new ReelError('Wait for the running stage to finish.');
   const pr = await probe(tmp);
-  if (!pr.width || pr.height <= pr.width || pr.seconds < 20 || pr.seconds > 40) throw new ReelError('A part is a vertical video of about 30 seconds.');
+  // Leo's parts are about 30 s; a series with its own parts says how long (series.json parts.seconds)
+  const P = ownWay() ? partsConf() : null, lo = P ? Math.max(2, P.min - 3) : 20, hi = P ? P.max + 5 : 40;
+  if (!pr.width || pr.height <= pr.width || pr.seconds < lo || pr.seconds > hi) throw new ReelError(P ? `A part is a vertical video of ${P.min} to ${P.max} seconds.` : 'A part is a vertical video of about 30 seconds.');
   const n = Math.max(0, ...e.render.parts[part - 1].versions.map((x) => x.v)) + 1, rel = `renders/part${part}-v${n}.mp4`;
   ensureDir(epFile(e, rel));
   fs.copyFileSync(tmp, epFile(e, rel));
   patch(id, (x) => {
     x.render.parts[part - 1].versions.push({ v: n, kind: 'import', provider: 'import', state: 'completed', file: rel, usd: 0, at: now(), note: 'Your own clip' });
     x.render.parts[part - 1].picked = n; x.review[part - 1] = null; cascade(x, 'render');
+    // a series that approves each part: the owner's own clip waits for that look like a render does
+    if (ownWay() && partsConf().gateEach) { delete x.render.parts[part - 1].approvedAt; x.stages.render.status = 'needs_you'; delete x.stages.render.error; return; }
     if (x.render.parts.every((p) => p.picked !== null)) { x.stages.render.status = 'done'; x.stages.render.endedAt = now(); delete x.stages.render.error; if (x.stages.review.status === 'idle') x.stages.review.status = 'ready'; }
   });
   log(id, 'render', 'change', `Part ${part}: your own clip was added`);
@@ -1063,8 +1131,8 @@ function resumeOne(e: Episode) {
       patch(e.id, (x) => { x.stages.schedule.status = 'needs_you'; delete x.stages.schedule.progress; for (const [k, r] of Object.entries(x.schedule.results)) if (r.status === 'asked') x.schedule.results[k] = { status: 'failed', at: now(), note: 'HeyZubi restarted while this was being scheduled. Say “schedule” again: what is scheduled already is found and not done twice.' }; });
       return;
     }
-    const paid = e.render.parts.some((p) => p.versions.some((v) => v.state === 'submitted' && v.task)) || e.cast.some((c) => c.task);
+    const paid = e.render.parts.some((p) => p.versions.some((v) => v.state === 'submitted' && v.task)) || e.cast.some((c) => c.task) || !!e.keyframes?.some((k) => k.state === 'submitted') || !!e.lipsync?.shots.some((q) => q.state === 'submitted');
     patch(e.id, (x) => { x.stages[s].status = paid && s === 'review' ? 'needs_you' : 'failed'; x.stages[s].error = 'HeyZubi restarted while this was working. Press Run again: paid jobs are picked up where they were, not paid twice.'; delete x.stages[s].progress; });
-    if (paid && (s === 'render' || s === 'cast')) { patch(e.id, (x) => { x.stages[s].status = 'ready'; delete x.stages[s].error; }); void start(e.id, s).catch((err) => console.warn('[reels] resume:', (err as Error).message)); }
+    if (paid && ['render', 'cast', 'keyframes', 'lipsync'].includes(s)) { patch(e.id, (x) => { x.stages[s].status = 'ready'; delete x.stages[s].error; }); void start(e.id, s).catch((err) => console.warn('[reels] resume:', (err as Error).message)); }
   }
 }

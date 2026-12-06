@@ -34,11 +34,54 @@ const waiting = (ep: Episode, s: StageId) => ep.stages[s].status === 'needs_you'
 const mustBad = (l: Check[]) => l.filter((c) => !c.ok && c.level === 'must');
 
 // ---------- a series' own stages (keyframes, lip sync): filled in by later steps ----------
-function Keyframes({ ep }: P) {
-  return <p className="social__fine">{ep.stages.keyframes?.status === 'idle' ? 'One keyframe still per scene, drawn after the screens are approved.' : 'Keyframes are on their way.'}</p>;
+function Keyframes({ ep, busy, act }: P) {
+  const s = ep.script, b = ep.storyboard, need = waiting(ep, 'keyframes'), k = ep.keyframes ?? [];
+  const [note, setNote] = useState<Record<string, string>>({});
+  if (!s?.scenes?.length) return <p className="social__fine">One keyframe still per scene, drawn after the screens are approved.</p>;
+  const over = b?.quoteUsd != null && b.quoteUsd > ep.capUsd - ep.spent + 0.005;
+  return (
+    <>
+      <div className="sscreens">{s.scenes.map((sc) => { const v = [...k].reverse().find((x) => x.id === sc.id); return (
+        <figure key={sc.id} className="sscreen">
+          {v?.file ? <a href={epFileUrl(ep.id, v.file)} target="_blank" rel="noreferrer"><img src={epFileUrl(ep.id, v.file)} alt={sc.name} /></a> : <p className="social__fine">{v?.state === 'failed' ? v.error : 'Not drawn yet'}</p>}
+          <figcaption><b>{sc.id.toUpperCase()}</b> {sc.name} · Part {sc.part}{v ? ` · v${v.v}` : ''}</figcaption>
+          <div className="sretake"><input className="text-input" value={note[sc.id] ?? ''} maxLength={500} placeholder="What to change in this still" aria-label={`Note for ${sc.name}`} onChange={(e) => setNote({ ...note, [sc.id]: e.target.value })} /><button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => void act(() => socialApi.run(ep.id, 'keyframes', { scene: sc.id, note: note[sc.id] ?? '' }))}>Draw again</button></div>
+        </figure>); })}</div>
+      {b && <Checks list={b.checks} title="Prompt checks" />}
+      {need && b && b.quoteUsd != null && <Approve label={`Approve the keyframes; render up to ${usd(b.quoteUsd)}`} busy={busy || over} on={() => void act(() => socialApi.approve(ep.id, 'keyframes', { confirmUsd: b.quoteUsd }))} warn={over ? `Above what’s left of your limit (${usd(ep.capUsd - ep.spent)}). Raise it under Spending.` : null}><span>{ep.render.parts.length} parts on kie.ai, one at a time. You approve each part before the next is rendered. This spends money.</span></Approve>}
+    </>
+  );
 }
-function LipSync({ ep }: P) {
-  return <p className="social__fine">{ep.stages.lipsync?.status === 'idle' ? 'Each speaking shot is lip-synced to its recorded line after the last part is approved.' : 'Lip sync is on its way.'}</p>;
+function LipSync({ ep, busy, act }: P) {
+  const l = ep.lipsync?.shots ?? [], need = waiting(ep, 'lipsync');
+  if (!l.length) return <p className="social__fine">Each speaking shot is lip-synced to its recorded line after the last part is approved.</p>;
+  return (
+    <>
+      <div className="sparts">{(ep.lipsync?.parts ?? []).map((f, i) => <div key={f} className="spart"><h3>Part {i + 1}, lip-synced</h3><video src={epFileUrl(ep.id, f)} controls preload="metadata" playsInline /></div>)}</div>
+      <table className="social__table"><thead><tr><th>Part</th><th>Shot</th><th>Mode</th><th>State</th></tr></thead><tbody>{l.map((q) => <tr key={`${q.part}-${q.shot}`} className={q.state === 'failed' ? 'is-bad' : ''}><td>{q.part}</td><td>{q.shot}</td><td>{q.mode}</td><td>{q.state === 'skipped' ? 'no line' : q.state}{q.error ? `: ${q.error}` : ''}{q.usd ? ` · ${usd(q.usd)}` : ''}</td></tr>)}</tbody></table>
+      {need && <Approve label="Approve the lip sync" busy={busy} on={() => void act(() => socialApi.approve(ep.id, 'lipsync', {}))}><span>The cut is made next. Free.</span></Approve>}
+      {ep.stages.lipsync.status === 'failed' && <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => void act(() => socialApi.run(ep.id, 'lipsync'))}>Try the failed shots again</button>}
+    </>
+  );
+}
+/** The render of a series made its own way: its parts in order, each approved before the next is rendered. */
+function RenderOwn({ ep, busy, act }: P) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [part, setPart] = useState(1);
+  const n = ep.render.parts.length, next = ep.render.parts.findIndex((p) => p.picked === null) + 1, wait = ep.render.parts.findIndex((p) => p.picked !== null && !p.approvedAt) + 1;
+  return (
+    <>
+      <div className="sparts">{ep.render.parts.map((pr, i) => (
+        <div key={i} className="spart"><h3>Part {i + 1} of {n}{pr.approvedAt ? ' · approved' : pr.picked !== null ? ' · waiting for your look' : ''}</h3><Player ep={ep} part={i + 1} /><ul className="svers">{pr.versions.map((v) => <VersionRow key={v.v} ep={ep} part={i + 1} v={v} busy={busy} act={act} />)}</ul>
+          <button type="button" className="btn btn--secondary btn--sm" disabled={busy || !ep.script} onClick={() => { setPart(i + 1); ref.current?.click(); }}><Upload size={13} aria-hidden /> Use my own clip</button>
+          {pr.picked !== null && <><p className="social__fine">Not happy with it? Render the whole part again:</p><Retake ep={ep} part={i + 1} busy={busy} act={act} /></>}
+          {wait === i + 1 && waiting(ep, 'render') && <Approve label={`Approve Part ${i + 1}`} busy={busy} on={() => void act(() => socialApi.approve(ep.id, 'render', { part: i + 1 }))}><span>{i + 1 < n ? `Part ${i + 2} is rendered next, inside the price you approved.` : 'The lip sync comes next.'}</span></Approve>}
+        </div>))}</div>
+      {next > 0 && !wait && ep.stages.render.status !== 'running' && ep.stages.keyframes?.status === 'done' && <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => void act(() => socialApi.run(ep.id, 'render'), false)}>Render Part {next}</button>}
+      <input ref={ref} type="file" accept="video/mp4,video/quicktime" hidden aria-label="Clip" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void act(() => socialApi.importPart(ep.id, part, f), false); }} />
+      <p className="social__fine">Renders on kie.ai, priced before each job, checked against your limit and logged.</p>
+    </>
+  );
 }
 
 // ---------- 1 story ----------
@@ -405,4 +448,4 @@ function Schedule({ ep, busy, act, slots }: P) {
   );
 }
 
-const PANELS: Record<StageId, (p: P) => ReactNode> = { story: Story, script: ScriptPanel, cast: CastPanel, screens: Screens, keyframes: Keyframes, storyboard: Storyboard, render: Render, review: ReviewPanel, lipsync: LipSync, edit: EditPanel, cover: Cover, package: Package, schedule: Schedule };
+const PANELS: Record<StageId, (p: P) => ReactNode> = { story: Story, script: ScriptPanel, cast: CastPanel, screens: Screens, keyframes: Keyframes, storyboard: Storyboard, render: (p: P) => (p.ep.stageList ? <RenderOwn {...p} /> : <Render {...p} />), review: ReviewPanel, lipsync: LipSync, edit: EditPanel, cover: Cover, package: Package, schedule: Schedule };

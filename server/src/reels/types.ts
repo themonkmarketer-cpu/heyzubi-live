@@ -84,7 +84,7 @@ export interface Scene { id: string; name: string; part: number; picture: string
 
 export interface Check { id: string; label: string; ok: boolean; level: 'must' | 'should'; detail?: string }
 
-export interface RenderVersion { v: number; kind: 'part' | 'shot' | 'import' | 'voice'; provider: 'topview' | 'kie' | 'higgsfield' | 'import' | 'elevenlabs'; task?: string; key?: string; state: 'quoted' | 'submitted' | 'completed' | 'failed' | 'payment_required'; file?: string; usd?: number; estimate?: number; note?: string; at: number; shot?: number; error?: string }
+export interface RenderVersion { v: number; kind: 'part' | 'shot' | 'import' | 'voice'; provider: 'topview' | 'kie' | 'higgsfield' | 'import' | 'elevenlabs'; task?: string; key?: string; state: 'quoted' | 'submitted' | 'completed' | 'failed' | 'payment_required'; file?: string; usd?: number; estimate?: number; note?: string; at: number; shot?: number; error?: string; /** kie: the part's last frame, kept for the next part's continuity. */ last?: string }
 export interface LineCheck { speaker: string; text: string; heard: string; score: number; start: number; end: number; shot: number; pitch?: number; refPitch?: number; /** false: the line is heard but the speaker's mouth doesn't move. */ lips?: boolean }
 export interface PartReview { cuts: number[]; frames: number; fps: number; lines: LineCheck[]; sheet: string; words: [number, number, string][]; notes: string[]; hookAt: number; secondVoiceAt: number; shotStarts: number[]; asl: number;
   /** A new character drawn as someone else in three or more shots: the cast is wrong, so retaking those shots is refused. */

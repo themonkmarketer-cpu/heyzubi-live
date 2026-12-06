@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, Rocket, Archive, ArrowLeft, CalendarClock, Check as CheckIcon, Clapperboard, Copy, Download, Ellipsis, Film, ImageIcon, LayoutTemplate, Lightbulb, Loader2, MonitorSmartphone, PanelRightClose, PanelRightOpen, PenLine, RefreshCw, Trash2, Users, Volume2, X } from 'lucide-react';
-import { epFileUrl, GEN_NAME, saidDone, seriesFileUrl, socialApi, usd, voiceDrift, waitingSaid, type ChatState, type Check, type Gen, type Episode, type Shot, type Slot, type StageId, type Version } from '../../lib/socialApi';
+import { epFileUrl, GEN_NAME, saidDone, stagesOf, seriesFileUrl, socialApi, usd, voiceDrift, waitingSaid, type ChatState, type Check, type Gen, type Episode, type Shot, type Slot, type StageId, type Version } from '../../lib/socialApi';
 import { lsGet, lsSet } from '../../lib/storage';
 import { useStore } from '../../store';
 import { Composer } from '../Composer';
@@ -15,7 +15,8 @@ import '../../styles/factory.css';
  * place anything is told, asked or approved. The tabs show; they never decide.
  */
 type TabId = 'story' | 'script' | 'cast' | 'screens' | 'storyboard' | 'render' | 'cover' | 'schedule';
-const TABS: { id: TabId; name: string; icon: typeof Film; stages: StageId[]; next: string; what: string }[] = [
+type Tab = { id: TabId; name: string; icon: typeof Film; stages: StageId[]; next: string; what: string };
+const LEO_TABS: Tab[] = [
   { id: 'story', name: 'Story', icon: Lightbulb, stages: ['story'], next: 'Build script', what: 'Four stories with their hooks. You pick one, or tell your own.' },
   { id: 'script', name: 'Script', icon: PenLine, stages: ['script'], next: 'Build cast', what: 'Every line and shot, and the keywords the rest of the flow is built on.' },
   { id: 'cast', name: 'Cast', icon: Users, stages: ['cast'], next: 'Draw screens', what: 'Who plays, how they look and how they sound.' },
@@ -26,7 +27,21 @@ const TABS: { id: TabId; name: string; icon: typeof Film; stages: StageId[]; nex
   { id: 'schedule', name: 'Schedule', icon: CalendarClock, stages: ['schedule'], next: 'Done', what: 'When and where it goes out.' },
 ];
 type S = 'todo' | 'done' | 'running' | 'needs' | 'failed' | 'ready';
-function stateOf(ep: Episode, t: (typeof TABS)[number]): S {
+/**
+ * The tabs of this episode: Leo's, or a series made its own way, where the storyboard tab holds the keyframes (and the
+ * render's price), the render tab every part, the lip sync and the cut, and a stage the series doesn't have is left out.
+ */
+export function tabsOf(ep: Episode): Tab[] {
+  if (!ep.stageList?.length) return LEO_TABS;
+  const has = new Set(stagesOf(ep));
+  return LEO_TABS.map((t) => {
+    if (t.id === 'storyboard' && has.has('keyframes')) return { ...t, name: 'Keyframes', stages: ['keyframes' as StageId], what: 'One still per scene, from the cast sheets, and the price of the render. You approve them before any video is paid for.' };
+    if (t.id === 'render') return { ...t, stages: (['render', 'review', 'lipsync', 'edit'] as StageId[]).filter((k) => has.has(k)), what: `${ep.render.parts.length} parts, each approved before the next, the lip sync and the final cut.` };
+    if (t.id === 'screens') return { ...t, next: has.has('keyframes') ? 'Draw keyframes' : t.next };
+    return { ...t, stages: t.stages.filter((k) => has.has(k)) };
+  }).filter((t) => t.stages.length);
+}
+function stateOf(ep: Episode, t: Tab): S {
   const st = t.stages.map((k) => ep.stages[k].status);
   if (st.includes('running')) return 'running';
   if (st.includes('failed')) return 'failed';
@@ -36,7 +51,7 @@ function stateOf(ep: Episode, t: (typeof TABS)[number]): S {
 }
 const SAYS: Record<S, string> = { todo: 'Not yet', done: 'Done', running: 'Working', needs: 'Your answer', failed: 'Stopped', ready: 'Next' };
 export function activeTab(ep: Episode): TabId {
-  const all = TABS.map((t) => ({ t, s: stateOf(ep, t) }));
+  const all = tabsOf(ep).map((t) => ({ t, s: stateOf(ep, t) }));
   for (const want of ['running', 'failed', 'needs', 'ready'] as S[]) { const x = all.find((q) => q.s === want); if (x) return x.t.id; }
   return all.find((x) => x.s !== 'done')?.t.id ?? 'schedule';
 }
@@ -86,7 +101,8 @@ export function FactoryPage({ id, onBack, onKeys }: { id: string; onBack: () => 
   useEffect(() => { setPick(null); }, [tab, now]);
   useEffect(() => { const on = () => { setOpen(true); lsSet('zubiPanel', ''); }; window.addEventListener('zubi:mention', on); return () => window.removeEventListener('zubi:mention', on); }, []);
   if (!ep) return <div className="social__state">{error ? <>{error} <button type="button" className="link-btn" onClick={onBack}>Back</button></> : 'Loading…'}</div>;
-  const cur = TABS.find((t) => t.id === (tab ?? now))!, s = stateOf(ep, cur), run = ep.running ? ep.stages[ep.running] : null, at = TABS.findIndex((t) => t.id === now);
+  const TABS = tabsOf(ep);
+  const cur = TABS.find((t) => t.id === (tab ?? now)) ?? TABS[0], s = stateOf(ep, cur), run = ep.running ? ep.stages[ep.running] : null, at = TABS.findIndex((t) => t.id === now);
   const pct = ep.capUsd ? Math.min(100, (ep.spent / ep.capUsd) * 100) : 0;
   const act = async (fn: () => Promise<unknown>) => { try { await fn(); } catch (e) { setError((e as Error).message); } };
   const V = VIEWS[cur.id];
@@ -179,8 +195,14 @@ function gateOf(ep: Episode, tab: TabId, asks: Ask[], pick: number | null): Gate
     case 'story': { const a = find('story'); if (!a && ep.story.picked) return { label: 'Story Picked', done: true }; return { label: pick ? `Build Script from Story ${pick}` : 'Build Script', ask: a, say: pick ? String(pick) : undefined, needPick: a && !pick ? 'Pick a story above first' : undefined, picks: true }; }
     case 'script': return plain('script', 'script', 'Approve Script', 'Script Approved');
     case 'cast': return plain('cast', 'cast', 'Approve Cast', 'Cast Approved');
-    case 'screens': case 'storyboard': { const a = find('storyboard'); return !a && st('storyboard') === 'done' ? { label: 'Render Approved', done: true } : { label: `Render Both Parts${a?.usd ? ` · up to ${usd(a.usd)}` : ''}`, ask: a, say: 'approve' }; }
-    case 'render': { const a = find('cut'); return !a && st('edit') === 'done' ? { label: 'Final Cut Approved', done: true } : { label: a?.label.includes('anyway') ? 'Approve Final Cut Anyway' : 'Approve Final Cut', ask: a, say: 'approve' }; }
+    // a series made its own way: the screens are approved on their own, the keyframes carry the render's price,
+    // and each part, then the lip sync, then the cut is approved on the render tab
+    case 'screens': if (ep.stageList?.includes('keyframes')) return plain('screens', 'screens', 'Approve Screens', 'Screens Approved'); // falls through for Leo
+    case 'storyboard': {
+      if (ep.stageList?.includes('keyframes')) { const a = find('keyframes'); return !a && st('keyframes') === 'done' ? { label: 'Render Approved', done: true } : { label: `Approve Keyframes${a?.usd ? ` · render up to ${usd(a.usd)}` : ''}`, ask: a, say: 'approve' }; } const a = find('storyboard'); return !a && st('storyboard') === 'done' ? { label: 'Render Approved', done: true } : { label: `Render Both Parts${a?.usd ? ` · up to ${usd(a.usd)}` : ''}`, ask: a, say: 'approve' }; }
+    case 'render': {
+      if (ep.stageList) { const p = find('part'), l = find('lipsync'); if (p) return { label: p.label, ask: p, say: 'approve' }; if (l) return { label: 'Approve Lip Sync', ask: l, say: 'approve' }; }
+      const a = find('cut'); return !a && st('edit') === 'done' ? { label: 'Final Cut Approved', done: true } : { label: a?.label.includes('anyway') ? 'Approve Final Cut Anyway' : 'Approve Final Cut', ask: a, say: 'approve' }; }
     case 'cover': {
       const c = find('cover');
       if (c || !ep.cover.picked) return { label: pick ? `Use Cover ${pick}` : 'Use This Cover', ask: c, say: pick ? `Cover ${pick}` : undefined, needPick: c && !pick ? 'Pick a cover frame first' : undefined, picks: true };
@@ -257,7 +279,24 @@ function ScreensTab({ ep }: VP) {
 }
 
 // ---------- 5 storyboard ----------
-function BoardTab({ ep }: VP) {
+/** A series made its own way: each scene's keyframe still (newest first), and the price of the render. */
+function KeyframesTab({ ep }: VP) {
+  const s = ep.script, b = ep.storyboard, k = ep.keyframes ?? [];
+  if (!s?.scenes?.length) return <Empty t="The keyframes come after the screens" />;
+  return <>
+    {b && <div className="fx__card is-row"><div><h3>{b.quoteUsd === null ? 'No price yet' : `Up to ${usd(b.quoteUsd)}`}</h3><small>{ep.render.parts.length} parts on kie.ai, one at a time, each approved before the next</small></div></div>}
+    {b && <Checks list={b.checks} title="Prompt checks" />}
+    <div className="fx__grid is-board">{s.scenes.map((sc) => { const v = [...k].reverse().find((x) => x.id === sc.id); return (
+      <article key={sc.id} className={`fx__card is-${v?.state === 'completed' ? 'done' : v?.state === 'failed' ? 'failed' : v ? 'running' : 'todo'}`}>
+        {v?.file ? <a href={epFileUrl(ep.id, v.file)} target="_blank" rel="noreferrer"><img src={epFileUrl(ep.id, v.file)} alt={sc.name} loading="lazy" /></a> : <span><Film size={22} aria-hidden /></span>}
+        <header><h3>{sc.id.toUpperCase()} · {sc.name}</h3><small>Part {sc.part}{v ? ` · v${v.v}` : ''}{v?.usd ? ` · ${usd(v.usd)}` : ''}</small></header>
+        <p className="fx__fine">{sc.picture}</p>{v?.error && <small className="card__error">{v.error}</small>}
+      </article>); })}</div>
+    {s.parts.map((p, i) => <section key={i}><h3 className="fx__h3">Part {i + 1} <small>{p.shots[p.shots.length - 1]?.end.toFixed(1)} s</small></h3><div className="fx__grid is-board">{p.shots.map((x) => <ShotCard key={x.n} ep={ep} part={i + 1} x={x} />)}</div></section>)}
+  </>;
+}
+function BoardTab({ ep, ...p }: VP) {
+  if (ep.stageList?.includes('keyframes')) return <KeyframesTab ep={ep} {...p} />;
   const s = ep.script, b = ep.storyboard;
   if (!s || !b) return <Empty t="The storyboard comes after the screens" />;
   return <>
@@ -302,12 +341,12 @@ function partState(ep: Episode, part: number): { s: S; t: string } {
 function RenderTab({ ep }: VP) {
   const st = ep.stages.edit, cut: { s: S; t: string } = !ep.edit.final ? { s: ep.running === 'edit' ? 'running' : 'todo', t: ep.running === 'edit' ? 'Being made' : 'Not made yet' } : st.status === 'running' ? { s: 'running', t: 'Being made again' } : st.status === 'done' ? { s: 'done', t: 'Approved' } : st.status === 'needs_you' ? { s: 'needs', t: 'Waiting for your approval' } : st.status === 'failed' ? { s: 'failed', t: 'Stopped' } : { s: 'running', t: 'Out of date' };
   return <>
-    <div className="fx__grid is-2">{[1, 2].map((n) => { const P = ep.render.parts[n - 1], v = P.versions.find((q) => q.v === P.picked), file = ep.edit.partFiles?.[n - 1] ?? v?.file ?? null, x = partState(ep, n), list = edits(ep, n), look = ep.stages.edit.status === 'done' ? [] : notes(ep, n); return (
+    <div className="fx__grid is-2">{ep.render.parts.map((_, i) => i + 1).map((n) => { const P = ep.render.parts[n - 1], v = P.versions.find((q) => q.v === P.picked), file = ep.edit.partFiles?.[n - 1] ?? v?.file ?? null, x = partState(ep, n), list = edits(ep, n), look = ep.stages.edit.status === 'done' ? [] : notes(ep, n); return (
       <article key={n} className={`fx__card is-video is-${x.s}`}>
         <div className="fx__vid">{file ? <video key={file} src={epFileUrl(ep.id, file)} controls preload="metadata" playsInline /> : <span><Film size={26} aria-hidden /></span>}</div>
         <div className="fx__side">
           <header><h3>Part {n}</h3><span className={`fx__chip is-${x.s}`}>{x.s === 'running' && <Loader2 size={11} className="spin" aria-hidden />}{x.t}</span></header>
-          <small>{n === 1 ? '0:00 to 0:30' : '0:30 to 1:00'}{v ? ` · ${v.kind === 'import' ? 'your clip' : `version ${v.v}`}${P.versions.filter((q) => q.usd).length ? ` · ${usd(P.versions.reduce((a, q) => a + (q.usd ?? 0), 0))}` : ''}` : ''}</small>
+          <small>{ep.stageList ? `${ep.render.parts[n - 1].approvedAt ? 'Approved' : ep.render.parts[n - 1].picked !== null ? 'Waiting for your look' : 'Not rendered yet'}${ep.lipsync?.parts?.[n - 1] ? ' · lip-synced' : ''}` : n === 1 ? '0:00 to 0:30' : '0:30 to 1:00'}{v ? ` · ${v.kind === 'import' ? 'your clip' : `version ${v.v}`}${P.versions.filter((q) => q.usd).length ? ` · ${usd(P.versions.reduce((a, q) => a + (q.usd ?? 0), 0))}` : ''}` : ''}</small>
           {list.length > 0 && <ul className="fx__edits">{list.map((q) => <li key={q.key} className={`is-${q.state}`}>{q.state === 'work' ? <Loader2 size={12} className="spin" aria-hidden /> : q.state === 'in' ? <CheckIcon size={12} aria-hidden /> : q.state === 'bad' ? <AlertTriangle size={12} aria-hidden /> : <X size={12} aria-hidden />}<span>{q.text}{q.state === 'off' ? ' (not used)' : q.state === 'bad' ? ' (failed)' : ''}</span>{q.usd ? <small>{usd(q.usd)}</small> : null}</li>)}</ul>}
           {look.length > 0 && <div className="fx__look"><b>Worth a look</b><ul>{look.slice(0, 6).map((q, i) => <li key={i} title="Put this into the Zubi window" onClick={() => mention(`Part ${n}, ${q}. Fix it.`)}>{q}</li>)}</ul></div>}
           {!list.length && !look.length && file && <p className="fx__fine">No edits. Tell Zubi what to change: a shot, a line or a time.</p>}
@@ -439,6 +478,7 @@ function ZubiPanel({ id, ep, chat, setChat, loadErr, onChange, onShut }: { id: s
 
 // ---------- autopilot: a range of steps where Zubi answers every question itself ----------
 function Autopilot({ ep, onChange, onError }: { ep: Episode; onChange: () => void; onError: (m: string) => void }) {
+  const TABS = tabsOf(ep);
   const firstOpen = TABS.find((t) => stateOf(ep, t) !== 'done')?.id ?? 'schedule';
   const [open, setOpen] = useState(false);
   const [from, setFrom] = useState<TabId>(firstOpen);

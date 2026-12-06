@@ -47,6 +47,8 @@ function mine(c: Context<AuthVars>): Episode {
   if (!e) throw new ReelError('That episode isn’t here.');
   return e;
 }
+/** A part number of this episode (Leo's: 1 or 2; anything else is 1, as it always was). */
+const partOf = (e: Episode, v: unknown) => { const n = Math.round(Number(v)); return n >= 1 && n <= e.render.parts.length ? n : 1; };
 const stageOf = (c: Context): StageId => { const s = c.req.param('stage') as StageId; if (!STAGES.includes(s)) throw new ReelError('No such stage.'); return s; };
 const regulars = (): string[] => (seriesReady() ? Object.values(formula().names) : []);
 /** An episode's landing page from the series data (by episode number), if it has one. */
@@ -201,14 +203,14 @@ socialApi.get('/episodes/:id/still', async (c) => {
   if (!fs.existsSync(f)) await grab(epFile(e, re ? re.file! : v.file), re ? Math.max(0.3, (b - a) / 2) : a + (b - a) * 0.45, f);
   return serve(c, epDir(e.num, seriesOf(e)), rel);
 });
-socialApi.patch('/episodes/:id/shot', async (c) => { const e = mine(c), b = await body(c); editShot(e.id, Number(b.part) === 2 ? 2 : 1, Number(b.shot), b.set && typeof b.set === 'object' ? b.set : {}); return c.json({ episode: full(getEpisode(e.id)!) }); });
-socialApi.post('/episodes/:id/shot/time', async (c) => { const e = mine(c), b = await body(c); shotTime(e.id, Number(b.part) === 2 ? 2 : 1, Number(b.shot), Number(b.end)); return c.json({ episode: full(getEpisode(e.id)!) }); });
+socialApi.patch('/episodes/:id/shot', async (c) => { const e = mine(c), b = await body(c); editShot(e.id, partOf(e, b.part), Number(b.shot), b.set && typeof b.set === 'object' ? b.set : {}); return c.json({ episode: full(getEpisode(e.id)!) }); });
+socialApi.post('/episodes/:id/shot/time', async (c) => { const e = mine(c), b = await body(c); shotTime(e.id, partOf(e, b.part), Number(b.shot), Number(b.end)); return c.json({ episode: full(getEpisode(e.id)!) }); });
 socialApi.post('/episodes/:id/comments', async (c) => {
   const e = mine(c), b = await body(c), text = STR(b.text, 1200).trim();
   if (!text) throw new ReelError('Write the comment first.');
   if ((e.comments ?? []).length >= 200) throw new ReelError('That is a lot of comments; delete some first.');
   const unit = (v: unknown) => (Number.isFinite(Number(v)) && v !== null && v !== undefined ? Math.min(1, Math.max(0, Number(v))) : undefined);
-  const shot = Number(b.shot) > 0 ? Number(b.shot) : undefined, part = Number(b.part) === 2 ? 2 : 1;
+  const shot = Number(b.shot) > 0 ? Number(b.shot) : undefined, part = partOf(e, b.part);
   patch(e.id, (x) => { x.comments = [...(x.comments ?? []), { id: crypto.randomUUID().slice(0, 8), at: now(), text, ...(shot ? { part, shot } : {}), ...(shot && unit(b.x) !== undefined ? { x: unit(b.x), y: unit(b.y) ?? 0.5 } : {}), ...(Number(b.t) >= 0 && b.t !== undefined && b.t !== null ? { t: Number(b.t) } : {}) }]; });
   return c.json({ episode: full(getEpisode(e.id)!) });
 });
@@ -219,16 +221,16 @@ socialApi.get('/episodes/:id/chat', async (c) => c.json(await chat(mine(c).id, N
 socialApi.post('/episodes/:id/chat', async (c) => { const e = mine(c), b = await body(c); tidyLooks(e); const talk = await send(e.id, STR(b.text, 4000), Number(b.talk) || undefined); return c.json(await chat(e.id, talk)); });
 socialApi.post('/episodes/:id/chat/stop', (c) => { const e = mine(c); stopChat(e.id); return c.json({ ok: true }); });
 socialApi.post('/episodes/:id/chat/decide', async (c) => { const e = mine(c), b = await body(c); const talk = await decide(e.id, Number(b.msg), Number(b.i), b.yes === true); return c.json(await chat(e.id, talk)); });
-socialApi.post('/episodes/:id/render/quote', async (c) => { const e = mine(c), want = [2, 1].filter((p) => e.render.parts[p - 1].picked === null); return c.json({ parts: want, usd: want.length ? await quoteRender(e.id, want) : 0, left: left(e) }); });
-socialApi.post('/episodes/:id/retake/quote', async (c) => { const e = mine(c), b = await body(c); return c.json(await quoteRetake(e.id, Number(b.part) === 2 ? 2 : 1, b.shot ? Number(b.shot) : undefined, STR(b.note, 500))); });
-socialApi.post('/episodes/:id/retake', async (c) => { const e = mine(c), b = await body(c); await retake(e.id, { part: Number(b.part) === 2 ? 2 : 1, shot: b.shot ? Number(b.shot) : undefined, note: STR(b.note, 500), confirmUsd: Number(b.confirmUsd) }); return c.json({ episode: full(getEpisode(e.id)!) }); });
-socialApi.post('/episodes/:id/version', async (c) => { const e = mine(c), b = await body(c); if (isRunning(e.id)) throw new ReelError('Wait for the running stage to finish.'); pickVersion(e.id, Number(b.part) === 2 ? 2 : 1, Number(b.v)); return c.json({ episode: full(getEpisode(e.id)!) }); });
+socialApi.post('/episodes/:id/render/quote', async (c) => { const e = mine(c), want = (stagesOf(e).includes('storyboard') ? [2, 1] : e.render.parts.map((_, i) => i + 1)).filter((p) => e.render.parts[p - 1].picked === null); return c.json({ parts: want, usd: want.length ? await quoteRender(e.id, want) : 0, left: left(e) }); });
+socialApi.post('/episodes/:id/retake/quote', async (c) => { const e = mine(c), b = await body(c); return c.json(await quoteRetake(e.id, partOf(e, b.part), b.shot ? Number(b.shot) : undefined, STR(b.note, 500))); });
+socialApi.post('/episodes/:id/retake', async (c) => { const e = mine(c), b = await body(c); await retake(e.id, { part: partOf(e, b.part), shot: b.shot ? Number(b.shot) : undefined, note: STR(b.note, 500), confirmUsd: Number(b.confirmUsd) }); return c.json({ episode: full(getEpisode(e.id)!) }); });
+socialApi.post('/episodes/:id/version', async (c) => { const e = mine(c), b = await body(c); if (isRunning(e.id)) throw new ReelError('Wait for the running stage to finish.'); pickVersion(e.id, partOf(e, b.part), Number(b.v)); return c.json({ episode: full(getEpisode(e.id)!) }); });
 socialApi.post('/episodes/:id/autopilot', async (c) => { const e = mine(c), b = await body(c); const said = await startAutopilot(e.id, { from: STR(b.from, 20), to: STR(b.to, 20), dry: b.dry === true }); return c.json({ said, episode: full(getEpisode(e.id)!) }); });
 socialApi.post('/episodes/:id/autopilot/stop', (c) => { const e = mine(c); stopAutopilot(e.id); return c.json({ episode: full(getEpisode(e.id)!) }); });
 socialApi.post('/episodes/:id/provider', async (c) => { const e = mine(c), b = await body(c); patch(e.id, (x) => { x.render.provider = b.provider === 'kie' || b.provider === 'higgsfield' ? b.provider : 'topview'; }); return c.json({ episode: full(getEpisode(e.id)!) }); });
 const CLIP_MAX = 200 * 1024 * 1024;
 socialApi.put('/episodes/:id/import/:part', async (c) => {
-  const e = mine(c), part = c.req.param('part') === '2' ? 2 : 1;
+  const e = mine(c), part = partOf(e, c.req.param('part'));
   if (!e.script || !['done', 'needs_you'].includes(e.stages.script.status)) throw new ReelError('Write the script first.');
   if (Number(c.req.header('content-length') ?? 0) > CLIP_MAX || !c.req.raw.body) throw new ReelError('Choose a video of at most 200 MB.');
   const tmp = path.join(os.tmpdir(), `reel-${crypto.randomUUID()}.mp4`);
@@ -241,7 +243,7 @@ socialApi.put('/episodes/:id/import/:part', async (c) => {
   } finally { fs.rmSync(tmp, { force: true }); }
   return c.json({ episode: full(getEpisode(e.id)!) });
 });
-socialApi.post('/episodes/:id/revoice', async (c) => { const e = mine(c), b = await body(c); if (!['needs_you', 'done', 'stale'].includes(e.stages.review.status)) throw new ReelError('The review hasn’t run yet.'); await revoice(e.id, Number(b.part) === 2 ? 2 : 1, Number(b.shot)); return c.json({ episode: full(getEpisode(e.id)!) }); });
+socialApi.post('/episodes/:id/revoice', async (c) => { const e = mine(c), b = await body(c); if (!['needs_you', 'done', 'stale'].includes(e.stages.review.status)) throw new ReelError('The review hasn’t run yet.'); await revoice(e.id, partOf(e, b.part), Number(b.shot)); return c.json({ episode: full(getEpisode(e.id)!) }); });
 socialApi.post('/episodes/:id/ai-employee', async (c) => { const e = mine(c); if (e.aiConfirmed !== 'yes') { patch(e.id, (x) => { x.aiConfirmed = 'yes'; if (x.pack) x.pack.checks = packChecks(x, series()); }); log(e.id, null, 'approve', 'Confirmed: one of your AI Employees really does this'); } return c.json({ episode: full(getEpisode(e.id)!) }); });
 socialApi.patch('/episodes/:id/edit', async (c) => {
   const e = mine(c), b = await body(c);
@@ -256,7 +258,7 @@ socialApi.post('/episodes/:id/editor', async (c) => {
   return c.json({ ...(await openStudio(e, b.again === true || b.fresh === true, b.fresh === true)), episode: full(getEpisode(e.id)!) });
 });
 socialApi.post('/episodes/:id/editor/put-back', async (c) => {
-  const e = mine(c), b = await body(c), part = Number(b.part) === 2 ? 2 : 1, shot = Number(b.shot);
+  const e = mine(c), b = await body(c), part = partOf(e, b.part), shot = Number(b.shot);
   if (!e.script?.parts[part - 1].shots.some((x) => x.n === shot)) throw new ReelError('No such shot.');
   const now = patch(e.id, (x) => { x.edit.options.dropShots = x.edit.options.dropShots.filter((d) => !(d.part === part && d.shot === shot)); });
   putBack(now, part, shot);
