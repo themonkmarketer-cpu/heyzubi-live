@@ -173,8 +173,10 @@ function Gate({ ep, s, slots, busy, act }: { ep: Episode; s: StageId; slots: Slo
   const r = ep.showcase!;
   const [pick, setPick] = useState<number>(Math.max(0, r.candidates.findIndex((c) => c.recommended)));
   const [topic, setTopic] = useState<number>(r.plan?.recommended ?? 0);
-  const [kie, setKie] = useState(String(r.plan?.spend.kieCredits ?? 0));
-  const [chars, setChars] = useState(String(r.plan?.spend.elevenChars ?? 0));
+  // the plan's estimate goes in the box only when it is a number; text estimates ("about 150 to 220") are shown as a hint
+  const start = (v: unknown) => (typeof v === 'number' ? String(v) : '');
+  const [kie, setKie] = useState(start(r.plan?.spend.kieCredits));
+  const [chars, setChars] = useState(start(r.plan?.spend.elevenChars));
   const [slot, setSlot] = useState(r.slot ?? slots.find((x) => !x.taken)?.at ?? '');
   const [sure, setSure] = useState(false);
   const [words, setWords] = useState('');
@@ -184,9 +186,11 @@ function Gate({ ep, s, slots, busy, act }: { ep: Episode; s: StageId; slots: Slo
   if (s === 'channel') { extra = <label className="sfield"><span>Featured channel</span><select className="text-input" value={pick} onChange={(e) => setPick(Number(e.target.value))}>{r.candidates.map((c, i) => <option key={i} value={i}>{c.name}{c.recommended ? ' (recommended)' : ''}</option>)}</select></label>; body = { pick }; label = `Feature ${r.candidates[pick]?.name ?? ''}`; }
   if (s === 'plan') {
     extra = <><label className="sfield"><span>Test-video topic</span><select className="text-input" value={topic} onChange={(e) => setTopic(Number(e.target.value))}>{r.plan?.topics.map((t, i) => <option key={i} value={i}>{t.title}</option>)}</select></label>
-      <div className="sc__caps"><label className="sfield"><span>kie credits this episode may spend</span><input className="text-input" inputMode="numeric" value={kie} onChange={(e) => setKie(e.target.value)} /></label><label className="sfield"><span>ElevenLabs characters it may use</span><input className="text-input" inputMode="numeric" value={chars} onChange={(e) => setChars(e.target.value)} /></label></div>
+      <div className="sc__caps"><label className="sfield"><span>kie credits this episode may spend</span><input className="text-input" inputMode="numeric" placeholder="a number, e.g. 220" value={kie} onChange={(e) => setKie(e.target.value)} />{typeof r.plan?.spend.kieCredits !== 'number' && <small>Estimate: {plain(r.plan?.spend.kieCredits)}</small>}</label><label className="sfield"><span>ElevenLabs characters it may use</span><input className="text-input" inputMode="numeric" placeholder="a number, e.g. 5400" value={chars} onChange={(e) => setChars(e.target.value)} />{typeof r.plan?.spend.elevenChars !== 'number' && <small>Estimate: {plain(r.plan?.spend.elevenChars)}</small>}</label></div>
       <p className="social__fine">Every job that spends gets what is left of these, shows the balance before and after, and never goes above them.</p></>;
-    body = { topic, kieCredits: Number(kie), elevenChars: Number(chars) }; ok = kie !== '' && chars !== '' && Number(kie) >= 0 && Number(chars) >= 0;
+    // "5,400" and "5 400" are numbers too
+    const k = Number(kie.replace(/[,\s]/g, '')), c = Number(chars.replace(/[,\s]/g, ''));
+    body = { topic, kieCredits: k, elevenChars: c }; ok = kie.trim() !== '' && chars.trim() !== '' && k >= 0 && c >= 0;
   }
   if (s === 'page') { label = 'Publish both'; body = { publish: true }; extra = <p className="social__fine">The PC publishes the plugin page and its hidden thank-you page, then checks them with curl (never a visit to the thank-you page).</p>; }
   if (s === 'schedule') {
