@@ -23,7 +23,7 @@ export interface Script { scenes?: Scene[]; kind?: 'work' | 'family'; format?: s
 export interface Candidate { name: string; handle?: string; url?: string; firstUpload?: string; videos?: number; views?: number; subscribers?: number | null; viewsPerDay?: number; top?: { title: string; views: number; url?: string }[]; format?: string; why?: string; recommended?: boolean; numbersAsOf?: string }
 export interface PcJob { id: string; stage: StageId; attempt: number; phase?: string; state: 'pending' | 'taken' | 'done' | 'failed' | 'cancelled'; writtenAt: number; takenAt?: number; doneAt?: number; dry?: boolean; note?: string }
 export interface Showcase {
-  reference: { url: string; youPick?: boolean; blueprint?: string; transcript?: string; contactSheet?: string }; caseStudy?: string; candidates: Candidate[]; featured?: string; formatDoc?: string;
+  reference: { url: string; youPick?: boolean; blueprint?: string; transcript?: string; contactSheet?: string }; caseStudy?: string | Record<string, unknown>; candidates: Candidate[]; featured?: string; formatDoc?: string;
   plan?: { pluginName: string; command: string; slug: string; mapping: Record<string, string>; topics: { title: string; why: string }[]; recommended: number; topic?: string; spend: { kieCredits: number; elevenChars: number; note: string } };
   plugin?: { name: string; command: string; zip?: string; validated?: boolean }; testrun?: { video?: string; report?: string; credits?: { kie?: number; elevenChars?: number } };
   script?: { title: string; keyword: string; question: string; lines: { n: number; chapter: string; hindi: string; onScreen: string }[]; approvedAt?: number };

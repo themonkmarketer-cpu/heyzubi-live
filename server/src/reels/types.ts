@@ -168,7 +168,8 @@ export interface PcJob { id: string; stage: StageId; attempt: number; phase?: st
 export interface ShowcaseTask { kind: 'pin' | 'perf' | 'unshare'; due: number; state: 'waiting' | 'sent' | 'done' | 'failed'; job?: string; note?: string; at?: number }
 export interface ShowcaseRecord {
   reference: { url: string; youPick?: boolean; transcript?: string; blueprint?: string; contactSheet?: string };
-  caseStudy?: string; candidates: Candidate[]; featured?: string; formatDoc?: string;
+  /** Text, or what the PC found out about it (channel, niche, format, the numbers Mahesh shows). */
+  caseStudy?: string | Record<string, unknown>; candidates: Candidate[]; featured?: string; formatDoc?: string;
   plan?: { pluginName: string; command: string; slug: string; mapping: Record<string, string>; topics: { title: string; why: string }[]; recommended: number; topic?: string; spend: { kieCredits: number; elevenChars: number; note: string } };
   plugin?: { name: string; command: string; folder?: string; zip?: string; validated?: boolean };
   testrun?: { video?: string; preview?: string; report?: string; credits?: { kie?: number; elevenChars?: number } };

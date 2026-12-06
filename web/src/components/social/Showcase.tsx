@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { isValidElement, useEffect, useState, type ReactNode } from 'react';
 import { AlertTriangle, ArrowLeft, Check as CheckIcon, Cpu, FileText, Loader2, Monitor, Send, Square, Play } from 'lucide-react';
 import { epFileUrl, socialApi, STAGE_INFO, stagesOf, type Check, type Episode, type Showcase, type Slot, type StageId } from '../../lib/socialApi';
 import { Markdown } from '../Markdown';
@@ -14,7 +14,7 @@ type S = 'todo' | 'done' | 'running' | 'needs' | 'failed' | 'ready';
 const stateOf = (ep: Episode, s: StageId): S => { const x = ep.stages[s].status; return x === 'needs_you' ? 'needs' : x === 'idle' ? 'todo' : x === 'stale' ? 'ready' : x; };
 const SAYS: Record<S, string> = { todo: 'Not yet', done: 'Done', running: 'Working', needs: 'Your answer', failed: 'Stopped', ready: 'Next' };
 const when = (t: number) => new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-const num = (n: number | undefined | null) => (n === undefined || n === null ? '–' : n.toLocaleString());
+const num = (n: unknown) => (typeof n === 'number' ? n.toLocaleString() : plain(n) || '–');
 function nowStage(ep: Episode): StageId {
   const l = stagesOf(ep);
   for (const want of ['running', 'failed', 'needs', 'ready'] as S[]) { const s = l.find((k) => stateOf(ep, k) === want); if (s) return s; }
@@ -91,7 +91,9 @@ function Stage({ ep, s, slots, busy, act }: { ep: Episode; s: StageId; slots: Sl
 function Checks({ list }: { list: Check[] }) {
   return <div className="fx__checks"><b>Checks</b><ul>{list.map((c) => <li key={c.id} className={c.ok ? 'is-ok' : ''}>{c.ok ? <CheckIcon size={13} aria-hidden /> : <AlertTriangle size={13} aria-hidden />}<span>{c.label}{c.level === 'should' && !c.ok ? ' (should)' : ''}{c.detail ? <small> {c.detail}</small> : null}</span></li>)}</ul></div>;
 }
-const Row = ({ k, v }: { k: string; v: ReactNode }) => (v === undefined || v === null || v === '' ? null : <tr><th>{k}</th><td>{v}</td></tr>);
+/** What the PC gave, readable whatever its shape: text as it is, a list or an object as its lines ("niche: deep sea creatures"). */
+const plain = (v: unknown): string => (v === undefined || v === null ? '' : typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : Array.isArray(v) ? v.map(plain).join(', ') : Object.entries(v as Record<string, unknown>).map(([k, x]) => `${k}: ${plain(x)}`).join('\n'));
+const Row = ({ k, v }: { k: string; v: unknown }) => { const show: ReactNode = v !== null && typeof v === 'object' && !isValidElement(v) ? <span className="sc__pre">{plain(v)}</span> : (v as ReactNode); return v === undefined || v === null || v === '' ? null : <tr><th>{k}</th><td>{show}</td></tr>; };
 const fileLink = (ep: Episode, f?: string) => (f ? <a href={epFileUrl(ep.id, f)} target="_blank" rel="noreferrer">{f}</a> : null);
 
 /** What the stage made, shown in its own shape. */
@@ -102,11 +104,11 @@ function Body({ ep, s }: { ep: Episode; s: StageId }) {
       <Row k="Mahesh reel" v={r.reference.url ? <a href={r.reference.url} target="_blank" rel="noreferrer">{r.reference.url}</a> : r.reference.youPick ? 'You asked the PC to pick his next reel' : ''} />
       <Row k="Case study" v={r.caseStudy} /><Row k="Blueprint" v={fileLink(ep, r.reference.blueprint)} /><Row k="Transcript" v={fileLink(ep, r.reference.transcript)} /><Row k="Contact sheet" v={fileLink(ep, r.reference.contactSheet)} />
     </tbody></table></section>;
-    case 'channel': return r.candidates.length ? <div className="sc__cands">{r.candidates.map((c, i) => <section key={i} className={`fx__card${r.featured === c.name ? ' is-on' : ''}`}><header><em>{i + 1}</em><h3>{c.name}</h3>{c.recommended && <span className="fx__chip is-done">Recommended</span>}</header>
-      <p>{c.handle} · {num(c.views)} views · {num(c.videos)} videos · {num(c.viewsPerDay)} a day{c.subscribers ? ` · ${num(c.subscribers)} subscribers` : ''}{c.firstUpload ? ` · since ${c.firstUpload}` : ''}</p>
-      {c.format && <p><b>Format:</b> {c.format}</p>}{c.why && <p><b>Why:</b> {c.why}</p>}
-      {c.top?.length ? <ul>{c.top.map((t, j) => <li key={j}>{t.title}: {num(t.views)}</li>)}</ul> : null}
-      <small>Numbers as of {c.numbersAsOf ?? '?'}</small></section>)}</div> : null;
+    case 'channel': return r.candidates.length ? <div className="sc__cands">{r.candidates.map((c, i) => <section key={i} className={`fx__card${r.featured === c.name ? ' is-on' : ''}`}><header><em>{i + 1}</em><h3>{plain(c.name)}</h3>{c.recommended && <span className="fx__chip is-done">Recommended</span>}</header>
+      <p>{plain(c.handle)} · {num(c.views)} views · {num(c.videos)} videos · {num(c.viewsPerDay)} a day{c.subscribers ? ` · ${num(c.subscribers)} subscribers` : ''}{c.firstUpload ? ` · since ${c.firstUpload}` : ''}</p>
+      {c.format && <p><b>Format:</b> {plain(c.format)}</p>}{c.why && <p><b>Why:</b> {plain(c.why)}</p>}
+      {Array.isArray(c.top) && c.top.length ? <ul>{c.top.map((t, j) => <li key={j}>{plain(t?.title ?? t)}: {num(t?.views)}</li>)}</ul> : null}
+      <small>Numbers as of {plain(c.numbersAsOf) || '?'}</small></section>)}</div> : null;
     case 'plan': return r.plan ? <section className="fx__card"><h3>{r.plan.pluginName} <code>{r.plan.command}</code></h3>
       <table className="sc__kv"><tbody>{Object.entries(r.plan.mapping).map(([k, v]) => <Row key={k} k={k} v={v} />)}</tbody></table>
       <ol>{r.plan.topics.map((t, i) => <li key={i}><b>{t.title}</b>{i === r.plan!.recommended ? ' (recommended)' : ''}{r.plan!.topic === t.title ? ' · picked' : ''}: {t.why}</li>)}</ol>

@@ -22,3 +22,4 @@
 .sc__gate { border-color: color-mix(in srgb, var(--orange) 55%, transparent); }
 .sc__sure, .sc__notes { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 @media (max-width: 900px) { .sc .fx__body { grid-template-columns: 1fr; } .sc__side { max-height: none; } }
+.sc__pre { white-space: pre-line; }
