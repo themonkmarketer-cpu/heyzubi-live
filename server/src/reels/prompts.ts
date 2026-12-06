@@ -1,6 +1,7 @@
 // The two Seedance prompts, put together the series' way: cast and voice bindings, props, places, continuity locks, one
 // timestamped line per shot, style and sound. And the request bodies for them.
 import { formula, series, type Series } from './store.js';
+import { refUrl } from './providers.js';
 import type { CastMember, Episode, Script, Shot } from './types.js';
 
 const mm = (t: number) => `00:${String(Math.round(t)).padStart(2, '0')}`;
@@ -97,14 +98,14 @@ export function buildPrompt(s: Script, cast: CastMember[], part: number, refs: P
 export function videoBody(prompt: string, refs: PartRefs, refVideo: string, seconds = 30): any {
   return {
     content: [{ type: 'text', text: prompt },
-      ...refs.images.map((i) => ({ type: 'image_url', role: 'reference_image', image_url: { url: `tvasset:${i.asset}` } })),
+      ...refs.images.map((i) => ({ type: 'image_url', role: 'reference_image', image_url: { url: refUrl(i.asset) } })),
       { type: 'video_url', role: 'reference_video', video_url: { url: `tvasset:${refVideo}` } },
-      ...refs.audio.map((a) => ({ type: 'audio_url', role: 'reference_audio', audio_url: { url: `tvasset:${a.asset}` } }))],
+      ...refs.audio.map((a) => ({ type: 'audio_url', role: 'reference_audio', audio_url: { url: refUrl(a.asset) } }))],
     duration: seconds, resolution: '480p', ratio: '9:16', generate_audio: true,
   };
 }
 export function imageBody(prompt: string, styleAsset: string, wide: boolean): any {
-  return { prompt, images: [`tvasset:${styleAsset}`], resolution: '2k', aspect_ratio: wide ? '16:9' : '9:16', output_format: 'png' };
+  return { prompt, images: styleAsset ? [refUrl(styleAsset)] : [], resolution: '2k', aspect_ratio: wide ? '16:9' : '9:16', output_format: 'png' };
 }
 /** A single shot again: the same cast, locks, style and sound, one timestamp. */
 export function retakeBody(ep: Episode, part: number, shotN: number, note: string, refs: PartRefs, videoAsset: string, cap = 12): { body: any; seconds: number } {

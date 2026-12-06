@@ -53,9 +53,17 @@ def words(a):
     if len(y) < 1600 or np.abs(y).max() < 1e-4:
         return done({"words": []})
     say("listening")
-    m = WhisperModel(a.get("model", "small.en"), device="cpu", compute_type="int8", cpu_threads=6)
+    # model and language come from the series (series.json "whisper"); Leo's are small.en in English. "" = not forced.
+    try:
+        m = WhisperModel(a.get("model") or "small.en", device="cpu", compute_type="int8", cpu_threads=6)
+    except Exception as e:  # the model isn't in the offline cache on this box: the multilingual small one, and say so
+        if not a.get("fallback"):
+            raise
+        say("whisper %s isn't here (%s); using %s" % (a.get("model"), str(e)[:80], a["fallback"]))
+        m = WhisperModel(a["fallback"], device="cpu", compute_type="int8", cpu_threads=6)
+    lang = a.get("language", "en") or None
     def hear(x, off, vad):
-        seg, _ = m.transcribe(x, language="en", word_timestamps=True, vad_filter=vad, initial_prompt=a.get("prompt") or None)
+        seg, _ = m.transcribe(x, language=lang, word_timestamps=True, vad_filter=vad, initial_prompt=a.get("prompt") or None)
         return [[round(w.start + off, 3), round(w.end + off, 3), w.word.strip()] for s in seg for w in (s.words or [])]
     ws = hear(y, 0.0, True)
     # the voice filter can swallow a line: listen again, without it, wherever nothing was heard for a while

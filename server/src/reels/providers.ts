@@ -8,6 +8,7 @@ import { TokenExpired, zubiComposio } from '../panels.js';
 import { withoutVideo } from './prompts.js';
 import { wakeApps } from './writer.js';
 import { ensureDir, getKey, ReelError, socialDir } from './store.js';
+import { sarvamLine } from '../sarvam.js';
 
 const BASE = (process.env.TOPVIEW_API_BASE || 'https://platform-backend.topview.ai').replace(/\/+$/, '');
 export const MODEL_VIDEO = 'bytedance/seedance-2.5/omni-reference-to-video';
@@ -91,7 +92,7 @@ export async function tvSubmit(model: string, body: any, idem: string, maxUsd: n
   if (!d.id) throw new ReelError('TopView accepted the job but gave no id. Nothing else was started; check TopView before trying again.');
   return { task: String(d.id), estimate: q.estimate };
 }
-export interface TaskResult { outputs: string[]; usd: number }
+export interface TaskResult { outputs: string[]; usd: number; /** kie: the render's last frame, when it was asked for. */ last?: string }
 export async function tvWait(task: string, onStatus: (s: string) => void, signal?: AbortSignal): Promise<TaskResult> {
   let gap = 4000, fails = 0, last = '';
   for (const until = Date.now() + 40 * 60_000; Date.now() < until; ) {
@@ -137,17 +138,74 @@ export async function kieCheck(): Promise<number> {
   if (!Number.isFinite(n)) throw new ReelError('kie.ai didn’t say how many credits are left.');
   return n;
 }
-/** The same request as TopView's, in kie's shape. Its links come from TopView's own store. */
-export async function kieSubmit(body: any, maxUsd: number, idem: string): Promise<{ task: string; estimate: number }> {
-  const credits = (KIE_CREDITS[body.resolution] ?? 28) * body.duration, estimate = credits * KIE_USD;
+// ---------- kie.ai on its own: references uploaded there, no TopView key needed ----------
+// A reference can be a local file ("file:/path/cast/ali.jpg"): it is uploaded to kie's file store when a job is sent,
+// and the link is kept for 20 hours (kie deletes uploads after 24), so the same picture isn't uploaded twice a day.
+const KIE_FILES = 'https://kieai.redpandaai.co/api/file-stream-upload';
+const uploadsFile = () => path.join(socialDir(), 'kie-uploads.json');
+export const fileRef = (abs: string) => `file:${abs}`;
+/** What a body says for a reference: a TopView asset id as "tvasset:", a local file or a link as it is. */
+export const refUrl = (asset: string) => (/^(file:|https:\/\/)/.test(asset) ? asset : `tvasset:${asset}`);
+export async function kieUpload(file: string): Promise<string> {
+  const key = getKey('kie');
+  if (!key) throw new ReelError('kie.ai needs its key: add it in Reels Factory › Connections.');
+  const st = fs.statSync(file), seen = (() => { try { return JSON.parse(fs.readFileSync(uploadsFile(), 'utf8')) as Record<string, { url: string; at: number; size: number; mtime: number }>; } catch { return {}; } })();
+  const had = seen[file];
+  if (had && had.size === st.size && had.mtime === st.mtimeMs && Date.now() - had.at < 20 * 3600_000) return had.url;
+  const ext = path.extname(file).slice(1).toLowerCase();
+  const type = ({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4' } as Record<string, string>)[ext] ?? 'application/octet-stream';
+  const form = new FormData();
+  form.set('file', new Blob([fs.readFileSync(file)], { type }), path.basename(file));
+  form.set('uploadPath', 'heyzubi-reels');
+  form.set('fileName', `${Date.now().toString(36)}-${path.basename(file).replace(/[^\w.-]/g, '_')}`);
+  let r: Response;
+  try { r = await fetch(KIE_FILES, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form, signal: AbortSignal.timeout(180_000) }); }
+  catch (e) { throw new ProviderError(`kie.ai’s file store couldn’t be reached (${(e as Error).name}).`, 0, true); }
+  const j: any = await r.json().catch(() => ({}));
+  const url = String(j?.data?.downloadUrl ?? j?.data?.fileUrl ?? '');
+  if (!r.ok || Number(j.code ?? r.status) !== 200 || !/^https:\/\//.test(url)) throw new ReelError(`kie.ai didn’t take ${path.basename(file)} (${String(j.msg ?? r.status).slice(0, 120)}).`);
+  seen[file] = { url, at: Date.now(), size: st.size, mtime: st.mtimeMs };
+  try { ensureDir(uploadsFile()); fs.writeFileSync(uploadsFile(), JSON.stringify(seen)); } catch { /* the next job uploads it again */ }
+  return url;
+}
+/** Every "file:" reference in a list made a kie link (uploaded once a day at most). */
+export async function kieLinks(urls: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const u of urls) out.push(u.startsWith('file:') ? await kieUpload(u.slice(5)) : u);
+  return out;
+}
+/**
+ * Any kie market job (keyframes, lip sync): its price is the series' own record in credits, checked against what the
+ * owner approved and against kie's balance before it is sent, and logged before and after, like every paid job here.
+ */
+export async function kieTask(model: string, input: Record<string, unknown>, credits: number, maxUsd: number, idem: string, what: string): Promise<{ task: string; estimate: number }> {
+  const estimate = credits * KIE_USD;
+  if (estimate > maxUsd + 1e-6) throw new ReelError(`Not started: ${what} on kie.ai would cost about $${estimate.toFixed(2)}, above the $${maxUsd.toFixed(2)} left of what you approved.`);
+  const have = await kieCheck();
+  if (have < credits) throw new ReelError(`Not started: kie.ai has ${have} credits and ${what} needs about ${Math.ceil(credits)}. Top up there first.`);
+  logLine({ event: 'submit', provider: 'kie', model, idem, estimate });
+  const d = await kie('POST', '/api/v1/jobs/createTask', { model, input }).catch((e: ProviderError) => {
+    logLine({ event: 'submit_error', provider: 'kie', model, idem, error: e.message });
+    if (e.transient && (e.status === 0 || e.status >= 500)) throw new ReelError(`kie.ai’s answer was lost, so ${what} may be running. Look at kie.ai’s logs before trying again, so it isn’t paid twice.`);
+    throw e;
+  });
+  logLine({ event: 'submitted', provider: 'kie', model, idem, task: d.taskId });
+  if (!d.taskId) throw new ReelError('kie.ai gave no job id. Check kie.ai before trying again.');
+  return { task: String(d.taskId), estimate };
+}
+
+/** The same request as TopView's, in kie's shape. Its links come from TopView's own store, or are files uploaded to kie. */
+export async function kieSubmit(body: any, maxUsd: number, idem: string, o: { model?: string; lastFrame?: boolean; creditsPerSecond?: number } = {}): Promise<{ task: string; estimate: number }> {
+  const credits = (o.creditsPerSecond ?? KIE_CREDITS[body.resolution] ?? 28) * body.duration, estimate = credits * KIE_USD;
   if (estimate > maxUsd + 1e-6) throw new ReelError(`Not started: kie.ai would cost about $${estimate.toFixed(2)}, above the $${maxUsd.toFixed(2)} left of what you approved.`);
   const have = await kieCheck();
   if (have < credits) throw new ReelError(`Not started: kie.ai has ${have} credits and this needs about ${credits} ($${estimate.toFixed(2)}). Top up there, or render on TopView.`);
   const l = await withLinks({ ...body, content: (body.content as any[]).filter((c) => c.type !== 'video_url') });
-  const pick = (t: string) => (l.content as any[]).filter((c) => c.type === t).map((c) => c[t].url);
+  const pick = (t: string) => kieLinks((l.content as any[]).filter((c) => c.type === t).map((c) => c[t].url));
+  const images = await pick('image_url'), audio = await pick('audio_url');
   logLine({ event: 'submit', provider: 'kie', idem, estimate });
   // kie.ai has no repeat-safe key: when its answer is lost the job may be running, so it is never sent again by itself.
-  const d = await kie('POST', '/api/v1/jobs/createTask', { model: 'bytedance/seedance-2-5', input: { prompt: withoutVideo((l.content as any[]).find((c) => c.type === 'text')?.text ?? ''), omni_reference_task_type: 'reference', reference_image_urls: pick('image_url'), reference_audio_urls: pick('audio_url'), duration: body.duration, aspect_ratio: body.ratio, resolution: body.resolution, generate_audio: true } }).catch((e: ProviderError) => {
+  const d = await kie('POST', '/api/v1/jobs/createTask', { model: o.model || 'bytedance/seedance-2-5', input: { prompt: withoutVideo((l.content as any[]).find((c) => c.type === 'text')?.text ?? ''), omni_reference_task_type: 'reference', reference_image_urls: images, reference_audio_urls: audio, duration: body.duration, aspect_ratio: body.ratio, resolution: body.resolution, generate_audio: true, ...(o.lastFrame ? { return_last_frame: true } : {}) } }).catch((e: ProviderError) => {
     logLine({ event: 'submit_error', provider: 'kie', idem, error: e.message });
     if (e.transient && (e.status === 0 || e.status >= 500)) throw new ReelError('kie.ai’s answer was lost, so the job may be running. Look at kie.ai’s logs before trying again, so it isn’t paid twice.');
     throw e;
@@ -163,7 +221,7 @@ export async function kieWait(task: string, estimate: number, onStatus: (s: stri
     try { d = await kie('GET', `/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(task)}`); fails = 0; }
     catch (e) { if (!(e instanceof ProviderError) || !e.transient || ++fails > 10) throw e; continue; }
     if (d.state !== last) { last = d.state; onStatus(String(d.state)); }
-    if (d.state === 'success') { const res = typeof d.resultJson === 'string' ? JSON.parse(d.resultJson) : d.resultJson ?? {}; const used = Number(d.creditsConsumed); logLine({ event: 'completed', provider: 'kie', task, credits: used }); return { outputs: (res.resultUrls ?? []).map(String), usd: used > 0 ? used * KIE_USD : estimate }; }
+    if (d.state === 'success') { const res = typeof d.resultJson === 'string' ? JSON.parse(d.resultJson) : d.resultJson ?? {}; const used = Number(d.creditsConsumed); logLine({ event: 'completed', provider: 'kie', task, credits: used }); const lf = Array.isArray(res.lastFrameUrl) ? res.lastFrameUrl[0] : res.lastFrameUrl; return { outputs: (res.resultUrls ?? []).map(String), usd: used > 0 ? used * KIE_USD : estimate, ...(lf ? { last: String(lf) } : {}) }; }
     if (d.state === 'fail') logLine({ event: 'failed', provider: 'kie', task, error: d.failMsg });
     if (d.state === 'fail') throw new ReelError(`The job failed at kie.ai: ${String(d.failMsg ?? 'no reason given').slice(0, 200)}`);
   }
@@ -190,14 +248,14 @@ export function setGenPrefs(p: Partial<GenPrefs>): GenPrefs {
 // ---------- kie.ai pictures (Nano Banana 2, the same model TopView draws with) ----------
 /** The most a 2K picture takes there, in credits; what it really took is recorded when it is done. */
 export const KIE_IMAGE_CREDITS = 18;
-export async function kieImageSubmit(body: any, maxUsd: number, idem: string): Promise<{ task: string; estimate: number }> {
-  const estimate = KIE_IMAGE_CREDITS * KIE_USD;
+export async function kieImageSubmit(body: any, maxUsd: number, idem: string, o: { model?: string; credits?: number; resolution?: string } = {}): Promise<{ task: string; estimate: number }> {
+  const model = o.model || 'nano-banana-2', credits = o.credits ?? KIE_IMAGE_CREDITS, estimate = credits * KIE_USD;
   if (estimate > maxUsd + 1e-6) throw new ReelError(`Not started: kie.ai could take about $${estimate.toFixed(2)}, above the $${maxUsd.toFixed(2)} left of what you approved.`);
   const have = await kieCheck();
-  if (have < KIE_IMAGE_CREDITS) throw new ReelError(`Not started: kie.ai has ${have} credits and a picture needs up to ${KIE_IMAGE_CREDITS}. Top up there, or draw on another provider.`);
-  const l = await withLinks(body);
-  logLine({ event: 'submit', provider: 'kie', model: 'nano-banana-2', idem, estimate });
-  const d = await kie('POST', '/api/v1/jobs/createTask', { model: 'nano-banana-2', input: { prompt: l.prompt, image_input: l.images ?? [], aspect_ratio: l.aspect_ratio, resolution: '2K', output_format: 'png' } }).catch((e: ProviderError) => {
+  if (have < credits) throw new ReelError(`Not started: kie.ai has ${have} credits and a picture needs up to ${credits}. Top up there, or draw on another provider.`);
+  const l = await withLinks(body), images = await kieLinks(l.images ?? []);
+  logLine({ event: 'submit', provider: 'kie', model, idem, estimate });
+  const d = await kie('POST', '/api/v1/jobs/createTask', { model, input: { prompt: l.prompt, image_input: images, aspect_ratio: l.aspect_ratio, resolution: o.resolution || '2K', output_format: 'png' } }).catch((e: ProviderError) => {
     logLine({ event: 'submit_error', provider: 'kie', idem, error: e.message });
     if (e.transient && (e.status === 0 || e.status >= 500)) throw new ReelError('kie.ai’s answer was lost, so the picture may be on its way. Look at kie.ai’s logs before trying again, so it isn’t paid twice.');
     throw e;
@@ -346,11 +404,44 @@ export async function voiceAccount(): Promise<string> {
   return String(a.id);
 }
 export async function speak(voiceId: string, text: string, stability: number, similarity: number, dest: string, signal?: AbortSignal) {
+  return eleven({ voice_id: voiceId, text, model_id: 'eleven_multilingual_v2', voice_settings: { stability, similarity_boost: similarity } }, dest, signal);
+}
+/** How one character speaks: the series' cast fields (voiceEngine, voiceModel, speed, pace, tags, languageCode). */
+export interface VoiceSpec { engine: 'elevenlabs' | 'sarvam'; voiceId: string; model?: string; stability?: number; similarity?: number; speed?: number; pace?: number; tags?: boolean; languageCode?: string }
+/** [emotion tags] out: what Whisper and the pronunciation guard read, and what a voice without tags is sent. */
+export const plainLine = (t: string) => t.replace(/\[[^\]]*\]\s*/g, '').replace(/\s+/g, ' ').trim();
+/**
+ * One line in a character's own voice, on its own engine. ElevenLabs eleven_v3 keeps its [emotion tags] (stability 0.0,
+ * as the series records them); other models are sent the line without tags. Sarvam reads it with the character's speaker
+ * and pace. Returns the file written (its extension is the engine's: .mp3 or .wav).
+ */
+export async function speakLine(v: VoiceSpec, text: string, destNoExt: string, signal?: AbortSignal): Promise<string> {
+  if (v.engine === 'sarvam') {
+    const r = await sarvamLine(plainLine(text), { speaker: v.voiceId, model: v.model, language: v.languageCode, pace: v.pace }, signal);
+    if ('error' in r) throw new ReelError(`Sarvam: ${r.error}`);
+    const f = ensureDir(`${destNoExt}.${r.ext}`);
+    fs.writeFileSync(f, r.audio);
+    return f;
+  }
+  const model = v.model || 'eleven_multilingual_v2', v3 = model === 'eleven_v3';
+  const args: Record<string, unknown> = { voice_id: v.voiceId, text: v3 && v.tags ? text.trim() : plainLine(text), model_id: model, voice_settings: { stability: v.stability ?? (v3 ? 0 : 0.45), similarity_boost: v.similarity ?? 0.75, ...(v.speed && !v3 ? { speed: v.speed } : {}) } };
+  if (v.languageCode) args.language_code = v.languageCode.split('-')[0];
+  const f = `${destNoExt}.mp3`;
+  try { await eleven(args, f, signal); }
+  catch (e) {
+    // a connection whose tool doesn't take the language is asked once more without it
+    if (!args.language_code || !/language/i.test((e as Error).message)) throw e;
+    delete args.language_code;
+    await eleven(args, f, signal);
+  }
+  return f;
+}
+async function eleven(args: Record<string, unknown>, dest: string, signal?: AbortSignal) {
   let account: string;
   await wakeApps(signal);
   try { account = await voiceAccount(); }
   catch (e) { if (e instanceof TokenExpired) throw new ReelError(e.message); throw e; }
-  const r = await zubiComposio('COMPOSIO_MULTI_EXECUTE_TOOL', { tools: [{ tool_slug: 'ELEVENLABS_TEXT_TO_SPEECH', account, arguments: { voice_id: voiceId, text, model_id: 'eleven_multilingual_v2', voice_settings: { stability, similarity_boost: similarity } } }], sync_response_to_workbench: false, thought: 'A short voice sample for a cartoon reel, approved by the owner in HeyZubi.' }, 90_000);
+  const r = await zubiComposio('COMPOSIO_MULTI_EXECUTE_TOOL', { tools: [{ tool_slug: 'ELEVENLABS_TEXT_TO_SPEECH', account, arguments: args }], sync_response_to_workbench: false, thought: 'A short voice sample for a cartoon reel, approved by the owner in HeyZubi.' }, 90_000);
   const one = r?.data?.results?.[0] ?? {}, res = one.response ?? {};
   if (res.successful !== true) throw new ReelError(`ElevenLabs: ${String(res.error ?? one.error ?? r?.error ?? 'the voice couldn’t be made').slice(0, 200)}`);
   const found: string[] = [];

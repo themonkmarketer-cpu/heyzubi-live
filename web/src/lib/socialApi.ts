@@ -10,7 +10,7 @@ export type StageStatus = 'idle' | 'ready' | 'running' | 'needs_you' | 'done' | 
 export interface StageState { status: StageStatus; progress?: string; error?: string; startedAt?: number; endedAt?: number; approvedAt?: number; approval?: string }
 export interface Check { id: string; label: string; ok: boolean; level: 'must' | 'should'; detail?: string }
 export interface StoryOption { title: string; who: string; trade: string; aiEmployee: string; problem: string; hookSpeaker: string; hookLine: string; secondSpeaker: string; secondLine: string; unexpected: string; why: string }
-export interface Shot { n: number; start: number; end: number; camera: string; picture: string; speaker?: string; delivery?: string; line?: string; caption?: string; screen?: string; clock?: string; sound?: string; offscreen?: boolean }
+export interface Shot { n: number; start: number; end: number; camera: string; picture: string; speaker?: string; delivery?: string; line?: string; caption?: string; screen?: string; clock?: string; sound?: string; offscreen?: boolean; /** As the voice reads it (Devanagari). */ tts?: string; scene?: string }
 export interface Cast { key: string; name: string; kind: 'series' | 'sheet' | 'ref' | 'described'; castLine: string; lock: string; imagePrompt?: string; image?: string; voiceFile?: string; voiceSeconds?: number; imageUsd?: number; voice?: { voiceId: string; voiceName: string; stability: number; sample: string } }
 export interface Version { v: number; kind: 'part' | 'shot' | 'import' | 'voice'; provider: string; state: string; file?: string; usd?: number; estimate?: number; note?: string; at: number; shot?: number; error?: string }
 export interface Review { cuts: number[]; frames: number; fps: number; sheet: string; notes: string[]; hookAt: number; secondVoiceAt: number; shotStarts: number[]; asl: number; lines: { speaker: string; text: string; heard: string; score: number; start: number; end: number; shot: number; pitch?: number; refPitch?: number; lips?: boolean }[] }
@@ -22,6 +22,7 @@ export interface Episode {
   wantSlot?: string | null;
   /** The series' own stage list (none: Leo's); work or family (a series with a platform rule). */
   stageList?: StageId[]; kind?: 'work' | 'family';
+  lines?: LineTake[]; keyframes?: Keyframe[]; lipsync?: { shots: LipShot[]; parts?: string[] };
   id: string; num: number; title: string; createdAt: number; updatedAt: number; capUsd: number; auto: boolean; archived?: boolean; aiConfirmed?: 'yes' | 'later'; comments?: Comment[]; spent: number; running: StageId | null; blocked: Record<StageId, string>;
   stages: Record<StageId, StageState>; events: { id: number; at: number; stage: string | null; kind: string; text: string }[];
   ledger: { at: number; what: string; provider: string; model?: string; usd: number; estimate?: number; state: string }[];
@@ -39,6 +40,9 @@ export interface StudioState { ready: boolean; made: boolean; changedAt?: number
 export interface StudioOpen { state: 'open' | 'working' | 'failed'; note?: string; url?: string }
 export interface Comment { id: string; at: number; text: string; part?: number; shot?: number; t?: number; x?: number; y?: number; done?: boolean }
 export interface ChatState { agent: string; online: boolean; talk: number; talks: { talk: number; at: number; n: number; title: string }[]; did: string[]; busy: string | null; step?: { stage: StageId; text: string } | null; waiting?: string[]; messages: { id: number; at: number; role: 'you' | 'agent'; text: string; data: { did?: string[]; no?: string[]; tokens?: number; images?: string[]; error?: boolean; step?: boolean; proposals?: { label: string; why?: string; kind: string; usd?: number; state: 'open' | 'done' | 'no' | 'old' }[] } }[] }
+export interface LineTake { id: string; part: number; shot: number; speaker: string; text: string; tts: string; file?: string; seconds?: number; score?: number; heard?: string; takes?: number[]; engine?: string; error?: string }
+export interface Keyframe { id: string; name: string; part: number; v: number; prompt: string; refs: string[]; state: 'submitted' | 'completed' | 'failed'; file?: string; usd?: number; note?: string; error?: string; at: number }
+export interface LipShot { part: number; shot: number; a: number; b: number; line: string; mode: string; state: 'cut' | 'submitted' | 'completed' | 'failed' | 'skipped'; file?: string; usd?: number; error?: string }
 export interface Slot { at: string; label: string; us: string; taken?: string }
 export interface Brief { stageList?: StageId[]; id: string; num: number; title: string; updatedAt: number; createdAt: number; archived: boolean; stages: Record<StageId, StageStatus>; progress: string | null; spent: number; cap: number; cover: string | null; slot: string | null; trade: string; aiEmployee: string; keyword: string; cast: string[]; platforms: string[]; links: Record<string, string>; scheduled: boolean; page?: string; pagePreview?: string | null }
 export interface Past { num: number; title: string; trade: string; aiEmployee: string; slot: string | null; usd: number | null; status: string; cast: string[]; hook: string[]; cover: string | null; links: Record<string, string>; youtubeAt: string | null; youtubeTitle: string; keyword: string; platforms: string[]; page?: string; pagePreview?: string | null }

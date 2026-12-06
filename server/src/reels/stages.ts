@@ -8,13 +8,14 @@ import { musts, packChecks, promptChecks, scriptChecks, spoken } from './checks.
 import { applyCut, buildStudioEdit, currentSig, studioReady } from './studio.js';
 import { buildEdit, coverScan, coverStills, partFile, reviewPart, shotStarts } from './edit.js';
 import { ffmpeg, probe, py } from './media.js';
-import { download, GEN_NAME, genPrefs, hfImageSubmit, hfVideoQuote, hfVideoSubmit, hfWait, HF_IMAGE, HF_VIDEO, KIE_CREDITS, KIE_USD, kieImageSubmit, kieSubmit, kieWait, MODEL_IMAGE, MODEL_VIDEO, ProviderError, speak, tvQuote, tvSubmit, tvUpload, tvWait, type Gen } from './providers.js';
+import { download, fileRef, GEN_NAME, genPrefs, hfImageSubmit, hfVideoQuote, hfVideoSubmit, hfWait, HF_IMAGE, HF_VIDEO, KIE_CREDITS, KIE_USD, kieImageSubmit, kieSubmit, kieWait, MODEL_IMAGE, MODEL_VIDEO, ProviderError, speak, tvQuote, tvSubmit, tvUpload, tvWait, type Gen } from './providers.js';
 import { buildPrompt, imageBody, leadKey, named, refsFor, retakeBody, videoBody, videoKey, type PartRefs } from './prompts.js';
 import { buildScreens } from './screens.js';
 import { allEpisodes, ensureDir, epDir, epFile, formula, inSeries, seriesEpisodes, seriesOf, getEpisode, getKey, listEpisodes, log, ownerOf, patch, ReelError, series, seriesDir, seriesText, slots, spent } from './store.js';
 import { stagesOf, type CastMember, type Episode, type PartReview, type Probe, type RenderVersion, type Script, type Shot, type StageId, type StoryOption } from './types.js';
 import { askJson, autocomplete } from './writer.js';
-import { audience, gated, hasPlatformRule, isEnglish, platformsFor, searchLocale } from './profile.js';
+import { audience, gated, hasPlatformRule, isEnglish, platformsFor, pronunciationText, searchLocale } from './profile.js';
+import { ownWay, recordLines, recordsLines, retime, scriptChecks as ownScriptChecks, scriptShape as ownScriptShape, seriesMember, tidyScript } from './own.js';
 import { ensureTopviewFunds } from './poster.js';
 
 const running = new Map<string, { stage: StageId; ctrl: AbortController }>();
@@ -148,7 +149,43 @@ const SCRIPT_SHAPE = () => `{
  "caption":{"line1" (the primary phrase as a question),"story" (2 to 3 sentences; names the fix as "one AI Employee (AI Agent)")},"question" (asks viewers something at the end of the comment),"altText" (one plain sentence with the primary phrase)
 }`;
 
+/**
+ * The script of a series made its own way (own.ts): its own shape (N parts, a Devanagari line per spoken line, keyframe
+ * scenes), its own rules, and its own example prompts. The owner's notes and the earlier episodes count the same way.
+ */
+async function runScriptOwn(id: string, signal: AbortSignal, opts: Record<string, any>): Promise<boolean> {
+  const e = getEpisode(id)!, sr = series(), F = formula(), p = e.story.picked!;
+  if (!p) throw new ReelError('Pick a story first.');
+  const prior = e.script && opts.note ? e.script : null;
+  const voices = sr.voices.map((v) => `${v.id}: ${v.name} (${v.note})`).join('\n');
+  const seriesCast = sr.cast.map((c) => `${c.key}: ${c.name}, ${c.about}${c.voiceOnly ? ' (heard only, never drawn)' : ''}${c.workOnly ? ' (work episodes only)' : ''}; voice ${c.voiceEngine || 'elevenlabs'} ${c.voiceModel || ''}${c.tags ? ' with [emotion tags]' : ''}`).join('\n');
+  const fmt = p.format && F.formats?.[p.format];
+  say(id, 'script', prior ? 'Rewriting with your notes' : 'Writing the script');
+  const history = [...sr.history, ...seriesEpisodes().filter((x) => x.id !== id && x.script).map((x) => ({ num: x.num, title: x.title, trade: x.script!.trade, aiEmployee: x.script!.aiEmployee.name, lines: spoken(x.script!).map((l) => l.line!), slot: null, usd: null, status: '', cast: [], hook: [] }))];
+  const s = await askJson<Script>({
+    instructions: HEAD(), signal, minutes: 15, tries: 4, lenient: true,
+    onTry: (n, pr) => n > 1 && say(id, 'script', `Fixing ${pr.length} rule${pr.length === 1 ? '' : 's'} (try ${n})`),
+    prompt: `Write the whole script for Episode ${e.num} as JSON in exactly this shape:\n${ownScriptShape(sr)}\n\nSTORY (chosen by the owner):\n${JSON.stringify(p)}\n\n${fmt ? `FORMAT ${p.format}, ${fmt.name}: ${fmt.seconds[0]} to ${fmt.seconds[1]} s in ${fmt.parts} part${fmt.parts > 1 ? 's' : ''}; ${fmt.closer ? `${F.names.closer} closes` : `no ${F.names.closer}`}; ${fmt.cta ? 'with the CTA' : 'no CTA'}. ${fmt.beats === 'See beats.' ? F.beats : fmt.beats}` : F.beats}\n\n${F.locks}\n\nSERIES CAST you may use (never redesign them):\n${seriesCast}\n\nVOICES for new people (${F.voiceNote}):\n${voices}\n\nTHE PRONUNCIATION GUIDE every voice line must pass:\n${pronunciationText(sr).slice(0, 4000)}\n\nEARLIER EPISODES: no line, joke or handoff may repeat.\n${pastList()}\n\nAPPROVED PROMPTS IN THIS SERIES' STYLE (for the level of detail, not the content):\n${seriesText('example-prompts.md').slice(0, 7000)}${prior ? `\n\nTHE CURRENT SCRIPT, and what the owner wants changed: “${String(opts.note).slice(0, 2000)}”. Change only what that needs.\n${JSON.stringify(prior)}` : ''}${e.notes?.length ? `\n\nTHE OWNER'S STANDING NOTES: ${e.notes.join(' / ')}` : ''}`,
+    check: (v) => {
+      try { tidyScript(v, sr); } catch { return ['the shape is wrong']; }
+      if (!Array.isArray(v.parts) || !v.parts.length || !Array.isArray(v.cast)) return ['parts and cast are needed'];
+      return [...v.cast.filter((c) => c.kind !== 'series' && !c.voice?.voiceId && v.parts.some((x) => x.shots.some((q) => q.speaker === c.key))).map((c) => `${c.name} speaks and needs a voice`), ...musts(ownScriptChecks(v, history, sr)).map((c) => `${c.label}${c.detail ? ` (now: ${c.detail})` : ''}`)];
+    },
+  });
+  tidyScript(s, sr);
+  if (!s.kind && p.kind) s.kind = p.kind;
+  if (!s.format && p.format) s.format = p.format;
+  const cast: CastMember[] = s.cast.map((c) => {
+    if (sr.cast.some((q) => q.key === c.key)) return seriesMember(c, sr);
+    const kept = e.cast.find((q) => q.key === c.key && q.imagePrompt === c.imagePrompt);
+    return kept ? { ...c, image: kept.image, imageAsset: kept.imageAsset, imageUsd: kept.imageUsd } : c;
+  });
+  patch(id, (x) => { x.script = s; x.title = s.title; x.cast = cast; if (s.kind) x.kind = s.kind; x.checks = ownScriptChecks(s, history, sr); x.scriptNote = opts.note ? String(opts.note).slice(0, 500) : undefined; });
+  return false;
+}
+
 async function runScript(id: string, signal: AbortSignal, opts: Record<string, any>): Promise<boolean> {
+  if (ownWay()) return runScriptOwn(id, signal, opts);
   const e = getEpisode(id)!, sr = series(), F = formula(), p = e.story.picked!;
   if (!p) throw new ReelError('Pick a story first.');
   say(id, 'script', 'Checking what people search for');
@@ -195,6 +232,7 @@ async function runScript(id: string, signal: AbortSignal, opts: Record<string, a
 /** After the owner edits a line or a screen by hand. */
 export function recheck(e: Episode) {
   const sr = series();
+  if (e.script && ownWay(sr)) { e.checks = ownScriptChecks(e.script, [...sr.history, ...seriesEpisodes().filter((x) => x.id !== e.id && x.script).map((x) => ({ num: x.num, title: x.title, trade: '', aiEmployee: '', lines: spoken(x.script!).map((l) => l.line!), slot: null, usd: null, status: '', cast: [], hook: [] }))], sr); return; }
   if (e.script) e.checks = scriptChecks(e.script, [...sr.history, ...seriesEpisodes().filter((x) => x.id !== e.id && x.script).map((x) => ({ num: x.num, title: x.title, trade: '', aiEmployee: '', lines: spoken(x.script!).map((l) => l.line!), slot: null, usd: null, status: '', cast: [], hook: [] }))]);
 }
 
@@ -250,10 +288,10 @@ async function makeImage(id: string, key: string, signal: AbortSignal, again = f
   const prompt = c.kind === 'sheet'
     ? `${sr.sheetStyle} ${c.imagePrompt}${unlike}`
     : `Use the reference sheet ONLY for its rendering style and lighting; this is a completely different new person. A vertical 9:16 still in Pixar-style 3D feature animation: ${c.imagePrompt}${unlike} Warm light, soft global illumination, shallow depth of field, feature-film polish. No text, no signs, no logos, no brand names, no watermark.`;
-  const body = imageBody(prompt, sr.styleRefAsset, c.kind === 'sheet');
+  const body = imageBody(prompt, styleRef(sr), c.kind === 'sheet');
   let task = c.task;
   // A job already sent is waited for where it went; a new one goes to the provider chosen in Connections.
-  const by: Gen = task ? c.taskBy ?? 'topview' : genPrefs().pictures, idem = `${id}-${key}-img${n}`;
+  const by: Gen = task ? c.taskBy ?? 'topview' : kieOnly() ? 'kie' : genPrefs().pictures, idem = `${id}-${key}-img${n}`;
   if (!task) {
     say(id, 'cast', `Drawing ${c.name} (${GEN_NAME[by]})`);
     const sub = by === 'kie' ? await kieImageSubmit(body, left(e), idem) : by === 'higgsfield' ? await hfImageSubmit(body, left(e), idem) : await tvSubmit(MODEL_IMAGE, body, idem, left(e));
@@ -268,7 +306,7 @@ async function makeImage(id: string, key: string, signal: AbortSignal, again = f
   const png = epFile(e, `cast/${key}-${n}.png`), jpg = `cast/${key}-${n}.jpg`;
   await download(res.outputs[0], png);
   await ffmpeg(['-i', png, '-q:v', '2', epFile(e, jpg)], { signal });
-  const asset = await tvUpload(epFile(e, jpg), 'image');
+  const asset = kieOnly() ? fileRef(epFile(e, jpg)) : await tvUpload(epFile(e, jpg), 'image');
   patch(id, (x) => { const m = x.cast.find((q) => q.key === key)!; m.image = jpg; m.imageAsset = asset; m.imageUsd = (m.imageUsd ?? 0) + res.usd; delete m.task; delete m.taskBy; const l = x.ledger.find((q) => q.task === task); if (l) { l.usd = res.usd; l.state = 'completed'; } });
   e = getEpisode(id)!;
   // Looked at beside the series' own cast and against its own lock: a picture the video model could merge with a main
@@ -299,7 +337,23 @@ async function makeVoice(id: string, key: string, signal: AbortSignal) {
   patch(id, (x) => { const m = x.cast.find((q) => q.key === key)!; m.voiceFile = out; m.voiceAsset = asset; m.voiceSeconds = sec; });
   log(id, 'cast', 'info', `${c.name}: voice sample ${sec.toFixed(1)} s (${c.voice.voiceName})`);
 }
+/** A series that renders on kie.ai by itself (no TopView key): its pictures are sent as files, uploaded to kie. */
+const kieOnly = () => ownWay() && series().render?.provider === 'kie';
+/** The style picture: its TopView id, or the local copy for a series on kie. */
+const styleRef = (sr: ReturnType<typeof series>) => sr.styleRefAsset && !kieOnly() ? sr.styleRefAsset : sr.styleRefFile && fs.existsSync(path.join(seriesDir(), sr.styleRefFile)) ? fileRef(path.join(seriesDir(), sr.styleRefFile)) : sr.styleRefAsset;
+/**
+ * The cast of a series that records its lines (Bohratoons): new people drawn, then every spoken line recorded in its
+ * speaker's own voice, the shots timed by those lines on the beat grid, and the rules checked again. opts.line: one line again.
+ */
+async function runCastOwn(id: string, signal: AbortSignal, opts: Record<string, any>): Promise<boolean> {
+  const only = opts.key as string | undefined;
+  if (!opts.line) for (const c of getEpisode(id)!.cast.filter((x) => x.kind !== 'series' && (!only || x.key === only))) if (['sheet', 'ref'].includes(c.kind) && (!c.imageAsset || opts.what === 'image')) await makeImage(id, c.key, signal);
+  if (opts.what !== 'image') await recordLines(id, signal, (t) => say(id, 'cast', t), opts.line ? String(opts.line) : undefined);
+  patch(id, (x) => { if (x.script && x.lines?.some((l) => l.file)) { retime(x); recheck(x); } });
+  return false;
+}
 async function runCast(id: string, signal: AbortSignal, opts: Record<string, any>): Promise<boolean> {
+  if (recordsLines()) return runCastOwn(id, signal, opts);
   const only = opts.key as string | undefined;
   for (const c of getEpisode(id)!.cast.filter((x) => x.kind !== 'series' && (!only || x.key === only))) {
     if (['sheet', 'ref'].includes(c.kind) && (!c.imageAsset || opts.what === 'image')) await makeImage(id, c.key, signal);

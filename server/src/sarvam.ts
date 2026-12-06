@@ -60,6 +60,25 @@ export async function sarvamTranscribe(file: Blob, name: string, language: strin
   return { text: String(j.transcript ?? '').trim(), language: j.language_code ?? undefined };
 }
 
+/**
+ * One line for a cartoon reel, in any Bulbul model and speaker (Bohratoons: bulbul:v3, "ratan", pace 0.92). The model,
+ * language and speaker are the series' own (series.json cast), so they aren't limited to the voice-chat list above.
+ * bulbul:v3 answers on the plain endpoint with base64 WAV, as the series' own tool (tools/sarvam_tts.py) uses it.
+ */
+export async function sarvamLine(text: string, o: { speaker: string; model?: string; language?: string; pace?: number }, signal?: AbortSignal): Promise<{ audio: Buffer; ext: 'wav' } | { error: string }> {
+  if (!key()) return { error: 'Sarvam has no key on this server (SARVAM_API_KEY)' };
+  const body: Record<string, unknown> = { text: text.slice(0, 2500), target_language_code: o.language || 'hi-IN', speaker: o.speaker, model: o.model || 'bulbul:v3', pace: Math.min(2, Math.max(0.5, o.pace ?? 1)), speech_sample_rate: 24000 };
+  const r = await fetch(`${SARVAM_API}/text-to-speech`, { method: 'POST', headers: { 'api-subscription-key': key(), 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: signal ?? AbortSignal.timeout(90_000) }).catch(() => null);
+  if (!r?.ok) {
+    const detail = String(await r?.text().catch(() => '') ?? '').slice(0, 300);
+    console.warn('[reels] sarvam tts failed', r?.status, detail);
+    return { error: `${why(r?.status ?? 0, detail)}${r?.status === 400 ? ` (${detail.slice(0, 120)})` : ''}` };
+  }
+  const j = (await r.json().catch(() => ({}))) as { audios?: string[] };
+  if (!j.audios?.[0]) return { error: 'Sarvam answered without audio' };
+  return { audio: Buffer.from(j.audios[0], 'base64'), ext: 'wav' };
+}
+
 /** Text (≤3,500 chars) to MP3 in a Bulbul v4 Flash Hindi voice. */
 export async function sarvamSpeak(text: string, speaker: string, pace = 1): Promise<{ mp3: Buffer } | { error: string }> {
   const r = await fetch(`${SARVAM_API}/text-to-speech/stream`, {

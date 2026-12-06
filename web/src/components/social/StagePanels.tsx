@@ -151,9 +151,25 @@ function CastCard({ ep, c, busy, act, need }: { ep: Episode; c: Cast; busy: bool
     </article>
   );
 }
+/** Every recorded line (a series that records them at the cast stage): listen, see what Whisper heard, record one again. */
+function Lines({ ep, busy, act }: { ep: Episode; busy: boolean; act: Act }) {
+  const l = ep.lines ?? [];
+  if (!l.length) return null;
+  const name = (k: string) => ep.cast.find((c) => c.key === k)?.name ?? k;
+  return (
+    <div className="schecks">
+      <b>Every line, recorded ({l.filter((x) => x.file).length} of {l.length})</b>
+      <ul>{l.map((x) => <li key={x.id} className={x.error || (x.score ?? 0) < 0.75 ? 'is-should' : 'is-ok'}>
+        <span><b>{name(x.speaker)}</b> · Part {x.part}, shot {x.shot}{x.score !== undefined ? ` · ${Math.round(x.score * 100)}% heard` : ''}{x.engine ? ` · ${x.engine}` : ''}<br /><small>{x.text}</small><br /><small lang="hi">{x.tts}</small>{x.error && <><br /><small className="card__error">{x.error}</small></>}{x.heard && (x.score ?? 1) < 0.9 && <><br /><small>Heard: {x.heard}</small></>}</span>
+        {x.file && <audio controls preload="none" src={epFileUrl(ep.id, x.file)} />}
+        <button type="button" className="link-btn" disabled={busy} onClick={() => void act(() => socialApi.run(ep.id, 'cast', { line: x.id }))}>Record again</button>
+      </li>)}</ul>
+    </div>
+  );
+}
 function CastPanel({ ep, busy, act }: P) {
   const need = waiting(ep, 'cast');
-  return <><div className="scasts">{ep.cast.map((c) => <CastCard key={c.key} ep={ep} c={c} busy={busy} act={act} need={need} />)}</div>{need && <Approve label="Approve the cast" busy={busy} on={() => void act(() => socialApi.approve(ep.id, 'cast', {}))}><span>Check faces, outfits and voices. The screens and storyboard come next.</span></Approve>}</>;
+  return <><Lines ep={ep} busy={busy} act={act} /><div className="scasts">{ep.cast.map((c) => <CastCard key={c.key} ep={ep} c={c} busy={busy} act={act} need={need} />)}</div>{need && <Approve label="Approve the cast" busy={busy} on={() => void act(() => socialApi.approve(ep.id, 'cast', {}))}><span>Check faces, outfits and voices. The screens and storyboard come next.</span></Approve>}</>;
 }
 
 // ---------- 4 screens ----------

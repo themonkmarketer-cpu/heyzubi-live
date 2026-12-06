@@ -146,8 +146,13 @@ socialApi.post('/episodes/:id/stages/:stage/run', async (c) => {
     if (typeof b.prompt === 'string' && b.prompt.trim()) patch(e.id, (x) => { const m = x.cast.find((q) => q.key === opts.key); if (m && m.kind !== 'series') m.imagePrompt = b.prompt.trim().slice(0, 2500); });
     if (b.voice?.voiceId) patch(e.id, (x) => { const m = x.cast.find((q) => q.key === opts.key); if (m?.voice) Object.assign(m.voice, { voiceId: String(b.voice.voiceId).slice(0, 60), voiceName: String(b.voice.voiceName ?? '').slice(0, 60), stability: Math.min(1, Math.max(0, Number(b.voice.stability) || 0.4)), sample: String(b.voice.sample ?? m.voice.sample).slice(0, 300) }); });
   }
-  if (s === 'review') patch(e.id, (x) => { if (b.again) x.review = [null, null]; });
-  if (s === 'render' && !e.stages.storyboard.approvedAt) throw new ReelError('Approve the storyboard and its price first.');
+  // one recorded line again (a series that records every line at the cast stage)
+  if (s === 'cast' && b.line) opts.line = String(b.line).slice(0, 60);
+  if (s === 'review') patch(e.id, (x) => { if (b.again) x.review = x.review.map(() => null); });
+  // the render's price is approved with the storyboard, or with the keyframes where a series has them instead
+  const priced: StageId = stagesOf(e).includes('storyboard') ? 'storyboard' : 'keyframes';
+  if (s === 'render' && !e.stages[priced].approvedAt) throw new ReelError(`Approve the ${priced} and the render's price first.`);
+  if (s === 'render' && b.part) opts.part = Number(b.part);
   await start(e.id, s, opts);
   return c.json({ episode: full(getEpisode(e.id)!) });
 });
