@@ -165,7 +165,7 @@ export interface Candidate { name: string; handle?: string; url?: string; firstU
 export interface ShowcaseLine { n: number; chapter: string; hindi: string; onScreen: string; seconds?: number }
 /** A job the PC worker does for one stage (showcase_bridge.py pulls it, runs it with Claude Code, pushes the result). */
 export interface PcJob { id: string; stage: StageId; attempt: number; phase?: string; task?: string; state: 'pending' | 'taken' | 'done' | 'failed' | 'cancelled'; writtenAt: number; takenAt?: number; doneAt?: number; dry?: boolean; note?: string }
-export interface ShowcaseTask { kind: 'pin' | 'perf' | 'unshare'; due: number; state: 'waiting' | 'sent' | 'done' | 'failed'; job?: string; note?: string; at?: number }
+export interface ShowcaseTask { kind: 'pin' | 'perf' | 'unshare' | 'studio' | 'publishguard'; due: number; state: 'waiting' | 'sent' | 'done' | 'failed'; job?: string; note?: string; at?: number }
 export interface ShowcaseRecord {
   reference: { url: string; youPick?: boolean; transcript?: string; blueprint?: string; contactSheet?: string };
   /** Text, or what the PC found out about it (channel, niche, format, the numbers Mahesh shows). */
@@ -181,7 +181,7 @@ export interface ShowcaseRecord {
   page?: { url?: string; slug?: string; systemeId?: string; thankYouId?: string; paypal?: string; published?: boolean };
   /** Where the file stage put things; the three links are temporary (anyone with the link) for the schedule, taken back by the unshare follow-up. */
   records?: { drive?: string; videoUrl?: string; coverYoutubeUrl?: string; coverFacebookUrl?: string; sheetRow?: number; notion?: string };
-  posts?: { facebook?: { video?: string; post?: string; at?: string }; youtube?: { id?: string; at?: string } };
+  posts?: { facebook?: { video?: string; post?: string; at?: string }; youtube?: { id?: string; at?: string; unlisted?: boolean; playlist?: string } };
   tasks: ShowcaseTask[];
   /** The posting time the owner approved ("2026-12-08T19:00", IST). */
   slot?: string | null;

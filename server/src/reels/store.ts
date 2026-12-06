@@ -92,7 +92,9 @@ export interface Series {
   voice?: { engine?: string; id: string; name?: string; model?: string; stability?: number; similarity?: number; style?: number; speakerBoost?: boolean; speed?: number; charsPerMinute?: number };
   video?: Record<string, any>; offer?: { price?: string; priceLine?: string; [k: string]: any }; site?: string; pixel?: string;
   facebookPage?: { id: string; name?: string }; youtubeChannel?: string;
-  youtube?: { categoryId?: string; defaultLanguage?: string; defaultAudioLanguage?: string; madeForKids?: boolean; tags?: [number, number]; titleMax?: number };
+  youtube?: { categoryId?: string; defaultLanguage?: string; defaultAudioLanguage?: string; madeForKids?: boolean; tags?: [number, number]; titleMax?: number;
+    /** Upload unlisted, pin the comment in the Studio pass, then schedule there (the pin-before-public test, 7 Dec 2026). */ pinBeforePublic?: boolean;
+    /** The business e-mail the description footer ends with, and the series playlist's title. */ footerEmail?: string; playlistTitle?: string };
   /** Minutes after publishing for the pinned comment; hours after for the performance check. */
   commentOffsetMin?: number; perfCheckHours?: number;
   /** The series' own bible files for the writer (Leo's: foundation, characters, rules, breakouts). */

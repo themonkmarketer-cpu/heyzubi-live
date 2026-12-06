@@ -23,7 +23,7 @@ import { speakLine, type VoiceSpec } from './providers.js';
 import { cascade, finish, isRunning, start } from './stages.js';
 import { allEpisodes, ensureDir, epDir, epFile, formula, getEpisode, inSeries, istToMs, log, ownerOf, patch, ReelError, series, seriesDir, seriesOf, seriesText, showDir, slotLabel, slots, type Series } from './store.js';
 import { isShowcase, SHOWCASE_STAGES, type Check, type Episode, type PcJob, type ShowcaseLine, type ShowcaseRecord, type ShowcaseTask, type StageId } from './types.js';
-import { askJson, wakeApps } from './writer.js';
+import { askJson, autocomplete, wakeApps } from './writer.js';
 
 export const isShowcaseSeries = (sr: Partial<Series> | null | undefined) => sr?.kind === 'showcase';
 /** The stages a new showcase episode runs: the series' list (never reordered), else all of them. */
@@ -86,7 +86,9 @@ const SHAPES: Record<string, string> = {
   records: '{"drive": "", "videoUrl": "", "coverYoutubeUrl": "", "coverFacebookUrl": "", "sheetRow": 0, "notion": ""}',
 };
 const TASK_GUIDE: Record<ShowcaseTask['kind'], string> = {
-  pin: 'Workflow step 24, first bullet, as the latest epNN-pinned-comment scheduled task does it: open the YouTube watch page in the owner’s Chrome, check the comment box’s author is the series’ channel, post inputs.comment exactly, pin it, reload and check it is the only one and pinned. If the video isn’t public yet, wait 5 minutes once, then report and stop.',
+  studio: 'Workflow step 23b, the YouTube Studio pass (these settings have no API), in Murtaza’s Chrome through the browse MCP, on the video inputs.youtube just uploaded: 1) Test & Compare with inputs.thumbnails (the first is the main one; they are in the episode files). 2) Make an SRT from the voice timeline (inputs.record.voice.timeline) and the approved script lines (inputs.record.script.lines) in written spelling (kie.ai, FFmpeg; never the voice spellings like Kai dot A I or ff-eff-em-peg), short cues split at sentence breaks; upload it as Hindi subtitles and put it in out/. 3) Automatic chapters off; featured places and automatic concepts on. 4) Shorts remixing: video and audio. 5) Comments on, sorted by Top, moderation Basic. 6) End screen: inputs.endScreenVideo (the previous episode) + Subscribe, the last 15 s. 7) One card to inputs.endScreenVideo at the first mention of an earlier plugin or episode. 8) Read the Checks tab; stop and report any copyright claim. If inputs.pinBeforePublic: the video is unlisted now; post inputs.comment exactly and pin it (author check as the pinned-comment task does), then Visibility → Schedule at inputs.slot (IST) and read back that it is scheduled; never make it public now. Read every setting back after saving and report each with its value.',
+  publishguard: 'Box only: 60 minutes before the slot the box makes sure the video is private and scheduled at the slot.',
+  pin: 'Workflow step 24, first bullet, as the latest epNN-pinned-comment scheduled task does it: open the YouTube watch page in the owner’s Chrome, check the comment box’s author is the series’ channel, post inputs.comment exactly, pin it, reload and check it is the only one and pinned. If the video isn’t public yet, wait 5 minutes once, then report and stop. If inputs.pinBeforePublic, the Studio pass pinned it already: only check it is there, pinned and the only one, and post and pin it only if it is missing.',
   perf: 'Workflow step 24, second bullet, as the latest epNN-perf-24h scheduled task does it: READ ONLY on Facebook and YouTube; save the snapshot JSON, append to the Sheet’s Performance tab, set the Sheet summary cell, append (never replace) the Notion row’s Performance section.',
   unshare: 'Remove the temporary anyone-with-link access of the episode’s video and covers on Drive, once Facebook’s upload phase is complete (GET the video’s status first). Change nothing else.',
 };
@@ -117,7 +119,8 @@ function writeJob(e: Episode, stage: StageId, o: { phase?: string; task?: Showca
     inputs: {
       record, cap: { kieCredits: Math.max(0, r.caps.kieCredits - r.spend.kieCredits), elevenChars: Math.max(0, r.caps.elevenChars - r.spend.elevenChars) },
       notes: r.notes[stage] ?? [], decisions: r.decisions, slot: r.slot ?? null,
-      ...(o.task?.kind === 'pin' ? { comment: r.captions?.pinnedComment ?? '', youtube: r.posts?.youtube?.id ?? '' } : {}),
+      ...(o.task?.kind === 'pin' || o.task?.kind === 'studio' ? { comment: r.captions?.pinnedComment ?? '', youtube: r.posts?.youtube?.id ?? '', pinBeforePublic: !!r.posts?.youtube?.unlisted } : {}),
+      ...(o.task?.kind === 'studio' ? { slot: r.slot ?? null, thumbnails: [r.covers?.youtube, ...(r.files.covers ?? []).filter((f) => /\.(jpe?g|png)$/i.test(f) && f !== r.covers?.youtube && f !== r.covers?.facebook && !/facebook|1080x1920/i.test(f))].filter(Boolean).slice(0, 3), endScreenVideo: previousYoutube() } : {}),
       ...(o.task ? { posts: r.posts ?? {}, records: r.records ?? {} } : {}),
     },
     // what the PC should have next to it: the files earlier stages made (inside the episode folder)
@@ -270,15 +273,28 @@ async function runCaptions(id: string, signal: AbortSignal): Promise<boolean> {
   const e = getEpisode(id)!, r = rec(e), sr = series();
   if (!r.script || !r.plan) throw new ReelError('The script and the plan come first.');
   const camp = `ep${two(e.num)}_${r.plan.slug.replace(/-/g, '_')}`, page = r.page?.url || `${sr.site ?? ''}/${r.plan.slug}-plugin`;
-  const c = dry(e) ? { youtubeTitle: `[dry] ${r.script.keyword} with Claude`, youtubeDescription: `[dry]\n${sr.offer?.priceLine ?? ''}\n${page}?utm_source=youtube&utm_medium=video&utm_campaign=${camp}&utm_content=description\n0:00 Hook`, tags: Array.from({ length: 16 }, (_, i) => (i === 0 ? 'murtaza builds ai' : i === 1 ? String(r.featured ?? 'channel').split('(')[0].trim().toLowerCase() : `dry tag ${i}`)), facebookTitle: `[dry] ${r.script.keyword}`, facebookCaption: `[dry]\n${sr.offer?.priceLine ?? ''}\n${page}?utm_source=facebook&utm_medium=reel&utm_campaign=${camp}&utm_content=caption`, keywords: [r.script.keyword] }
+  const found = dry(e) ? null : await searchedPhrases(r.script.keyword), mail = sr.youtube?.footerEmail ?? '';
+  const c = dry(e) ? { youtubeTitle: `[dry] ${r.script.keyword} with Claude`, youtubeDescription: `[dry]\nLog search karte hain: dry one · dry two · dry three · dry four · dry five\n${sr.offer?.priceLine ?? ''}\n${page}?utm_source=youtube&utm_medium=video&utm_campaign=${camp}&utm_content=description\n0:00 Hook${mail ? `\nBusiness: ${mail}` : ''}`, tags: Array.from({ length: 16 }, (_, i) => (i === 0 ? 'murtaza builds ai' : i === 1 ? String(r.featured ?? 'channel').split('(')[0].trim().toLowerCase() : `dry tag ${i}`)), facebookTitle: `[dry] ${r.script.keyword}`, facebookCaption: `[dry]\n${sr.offer?.priceLine ?? ''}\n${page}?utm_source=facebook&utm_medium=reel&utm_campaign=${camp}&utm_content=caption`, keywords: [r.script.keyword] }
     : await askJson<NonNullable<ShowcaseRecord['captions']>>({
       instructions: head(), signal, minutes: 12,
-      prompt: `Write the YouTube and Facebook copy (workflow step 15) for this episode.\nPlugin page: ${page}\nUTM campaign: ${camp}\nPrice line (exactly): ${sr.offer?.priceLine ?? ''}\nScript title: ${r.script.title}\nSearched phrase: ${r.script.keyword}\nFeatured channel: ${JSON.stringify(featured(r) ?? { name: r.featured })}\nPlugin: ${r.plan.pluginName} (${r.plan.command})\nScene starts for the chapters (from the voice timeline):\n${epText(e, r.voice?.timeline, 20_000) || '(not known: list the chapters without times and say so)'}\nScript:\n${r.script.lines.map((l) => `${l.chapter}: ${l.hindi}`).join('\n')}\n${(r.notes.captions ?? []).length ? `The owner's notes, binding: ${r.notes.captions!.join(' | ')}` : ''}\n\nAnswer JSON: {"youtubeTitle": "", "youtubeDescription": "", "tags": [], "facebookTitle": "", "facebookCaption": "", "keywords": []}`,
+      prompt: `Write the YouTube and Facebook copy (workflow step 15) for this episode.\nPlugin page: ${page}\nUTM campaign: ${camp}\nPrice line (exactly): ${sr.offer?.priceLine ?? ''}\nScript title: ${r.script.title}\nSearched phrase: ${r.script.keyword}\nFeatured channel: ${JSON.stringify(featured(r) ?? { name: r.featured })}\nPlugin: ${r.plan.pluginName} (${r.plan.command})\nWhat people really type (YouTube autocomplete today, India): ${found?.phrases.length ? found.phrases.join(' · ') : '(none found)'}${found && !found.mainSearched ? `\nNote: the main phrase "${r.script.keyword}" itself gets no autocomplete suggestions, so lean on the phrases above.` : ''}\nYouTube rules (DecodingYT, approved 7 Dec 2026): the searched phrase and the number hook sit inside the title's first 70 characters (97 stays the limit). Right under the description's 2-sentence hook, one line "Log search karte hain: " with 5 to 10 phrases taken only from the list above, separated by " · ". The description ends with About, the Facebook Page link${mail ? ` and "Business: ${mail}"` : ''}.\nScene starts for the chapters (from the voice timeline):\n${epText(e, r.voice?.timeline, 20_000) || '(not known: list the chapters without times and say so)'}\nScript:\n${r.script.lines.map((l) => `${l.chapter}: ${l.hindi}`).join('\n')}\n${(r.notes.captions ?? []).length ? `The owner's notes, binding: ${r.notes.captions!.join(' | ')}` : ''}\n\nAnswer JSON: {"youtubeTitle": "", "youtubeDescription": "", "tags": [], "facebookTitle": "", "facebookCaption": "", "keywords": []}`,
       check: (x) => captionProblems(x, r, camp).filter((p) => !p.startsWith('~')),
     });
   const comment = String(sr.commentBase ?? '').replace('<Plugin>', r.plan.pluginName).replace('<slug>', `${r.plan.slug}-plugin`).replace('<epNN_plugin>', camp).replace('<episode question>', commentQuestion(r.script.question));
   patch(id, (x) => { const q = rec(x); q.captions = { ...c, pinnedComment: comment }; q.checks.captions = stageChecks(x, 'captions'); });
   return true;
+}
+/** What people really type: YouTube's own autocomplete (India) for the episode's phrase and the show's two evergreen topics. */
+async function searchedPhrases(keyword: string): Promise<{ phrases: string[]; mainSearched: boolean }> {
+  const qs = [keyword, keyword.split(' ').slice(0, 3).join(' '), 'faceless youtube channel kaise banaye', 'ai video kaise banaye'];
+  const got = await Promise.all(qs.map((q) => autocomplete(q, true, { hl: 'hi', gl: 'in' })));
+  const phrases = [...new Set(got.flat().map((x) => x.trim()).filter(Boolean))].slice(0, 14);
+  return { phrases, mainSearched: got[0].length > 0 };
+}
+/** The YouTube id of the latest earlier episode (its end screen and card point there). */
+function previousYoutube(): string {
+  const h = [...(series().history ?? [])].sort((a, b) => b.num - a.num).find((x) => /youtu/.test(x.links?.youtube ?? ''));
+  return /(?:v=|youtu\.be\/|shorts\/)([\w-]{11})/.exec(h?.links?.youtube ?? '')?.[1] ?? '';
 }
 /** The episode's question as the pinned comment's template ends ("💬 Aap batao: <episode question>") needs it: no second "Aap", no second "comment mein batao". */
 export const commentQuestion = (q: string) => q.trim().replace(/^aap batao:\s*/i, '').replace(/^aap\s+/i, '').replace(/\s*comment mein batao[.!]?\s*$/i, '');
@@ -299,7 +315,10 @@ function captionProblems(c: NonNullable<ShowcaseRecord['captions']>, r: Showcase
   if (!(c.youtubeDescription ?? '').includes(`utm_campaign=${camp}`) || !/utm_source=youtube/.test(c.youtubeDescription ?? '')) out.push(`the YouTube description’s link needs utm_source=youtube and utm_campaign=${camp}`);
   if (!(c.facebookCaption ?? '').includes(`utm_campaign=${camp}`) || !/utm_source=facebook/.test(c.facebookCaption ?? '')) out.push(`the Facebook caption’s link needs utm_source=facebook and utm_campaign=${camp}`);
   if (!/(^|\n)\s*0:00\b/.test(c.youtubeDescription ?? '')) out.push('~the chapters start at 0:00');
-  if (r.script?.keyword && !(c.youtubeTitle ?? '').toLowerCase().includes(r.script.keyword.toLowerCase().slice(0, 12))) out.push('~the YouTube title should lead with the searched phrase');
+  if (r.script?.keyword && !(c.youtubeTitle ?? '').slice(0, 70).toLowerCase().includes(r.script.keyword.toLowerCase().slice(0, 12))) out.push('~the searched phrase should sit in the first 70 characters of the YouTube title');
+  const sline = /log search karte hain:([^\n]*)/i.exec(c.youtubeDescription ?? ''), sn = sline ? sline[1].split(/·|,|\|/).map((x) => x.trim()).filter(Boolean).length : 0;
+  if (!(sn >= 5 && sn <= 10)) out.push(`~the description needs a "Log search karte hain:" line with 5 to 10 searched phrases${sline ? ` (it has ${sn})` : ''}`);
+  if (sr.youtube?.footerEmail && !(c.youtubeDescription ?? '').includes(sr.youtube.footerEmail)) out.push(`~the description footer should end with ${sr.youtube.footerEmail}`);
   return out;
 }
 
@@ -366,6 +385,11 @@ async function runScheduleAsk(id: string): Promise<boolean> {
   return true;
 }
 const unix = (at: string) => Math.round(istToMs(at) / 1000);
+/** One field of the series' own series.json (the playlist id once made). */
+function setSeriesField(k: string, v: unknown) {
+  const f = path.join(seriesDir(), 'series.json'), j = JSON.parse(fs.readFileSync(f, 'utf8'));
+  j[k] = v; fs.writeFileSync(`${f}.tmp`, JSON.stringify(j, null, 1)); fs.renameSync(`${f}.tmp`, f);
+}
 const pyStr = (v: unknown) => JSON.stringify(String(v ?? ''));
 async function workbench(code: string, thought: string, ms = 200_000): Promise<any> {
   const r = await zubiComposio('COMPOSIO_REMOTE_WORKBENCH', { code_to_execute: code, thought }, ms);
@@ -407,8 +431,21 @@ else:
 tok = None
 print('@@RESULT ' + json.dumps(out) + ' @@END')`;
 }
-function youtubeCode(r: ShowcaseRecord, at: string, step: 'download' | 'upload' | 'settings', video = ''): string {
+function youtubeCode(r: ShowcaseRecord, at: string, step: 'download' | 'upload' | 'settings' | 'playlist', video = '', o: { unlisted?: boolean; playlist?: string } = {}): string {
   const sr = series(), c = r.captions!, y = sr.youtube ?? {};
+  if (step === 'playlist') return `import json
+pid = ${pyStr(o.playlist ?? '')}
+out = {'ok': False}
+if not pid:
+    res, err = proxy_execute('POST', 'https://www.googleapis.com/youtube/v3/playlists', 'youtube', query_params={'part': 'snippet,status'}, body={'snippet': {'title': ${pyStr(y.playlistTitle ?? `${sr.name}: every plugin`)}, 'description': ${pyStr(`${sr.name} (${sr.handle}): every episode, one trending faceless format and the Claude plugin that makes it.`)}, 'defaultLanguage': 'hi'}, 'status': {'privacyStatus': 'public'}})
+    d = res.get('data', res) if isinstance(res, dict) else {}
+    pid = (d or {}).get('id') if not err else None
+    out['created'] = bool(pid)
+    if err: out['error'] = str(err)[:200]
+if pid:
+    res, err = proxy_execute('POST', 'https://www.googleapis.com/youtube/v3/playlistItems', 'youtube', query_params={'part': 'snippet'}, body={'snippet': {'playlistId': pid, 'resourceId': {'kind': 'youtube#video', 'videoId': ${pyStr(video)}}}})
+    out = {**out, 'ok': not err, 'playlist': pid, 'error': str(err)[:200] if err else None}
+print('@@RESULT ' + json.dumps(out) + ' @@END')`;
   const pub = new Date(istToMs(at)).toISOString().replace(/\.\d+Z$/, 'Z');
   if (step === 'download') return `import requests, json, os
 p = '/home/user/showcase-ep.mp4'
@@ -422,15 +459,23 @@ up, err = upload_local_file('/home/user/showcase-ep.mp4')
 out = {'ok': False, 'error': str(err)[:200]}
 if not err:
     key = (up.get('data') or up).get('s3key') if isinstance(up, dict) else None
-    res, err = run_composio_tool('YOUTUBE_MULTIPART_UPLOAD_VIDEO', {'title': ${pyStr(c.youtubeTitle)}, 'description': ${pyStr(c.youtubeDescription)}, 'categoryId': ${pyStr(y.categoryId ?? '22')}, 'privacyStatus': 'private', 'tags': ${JSON.stringify(c.tags)}, 'videoFile': {'name': 'episode.mp4', 'mimetype': 'video/mp4', 's3key': key}})
+    res, err = run_composio_tool('YOUTUBE_MULTIPART_UPLOAD_VIDEO', {'title': ${pyStr(c.youtubeTitle)}, 'description': ${pyStr(c.youtubeDescription)}, 'categoryId': ${pyStr(y.categoryId ?? '22')}, 'privacyStatus': ${pyStr(o.unlisted ? 'unlisted' : 'private')}, 'tags': ${JSON.stringify(c.tags)}, 'videoFile': {'name': 'episode.mp4', 'mimetype': 'video/mp4', 's3key': key}})
     d = (res or {}).get('data', {}) if isinstance(res, dict) else {}
     vid = d.get('id') or (d.get('response_data') or {}).get('id') or (d.get('video') or {}).get('id')
     out = {'ok': bool(vid) and not err, 'video': vid, 'error': str(err)[:200] if err else None}
 print('@@RESULT ' + json.dumps(out) + ' @@END')`;
   return `import json
-body = {'id': ${pyStr(video)}, 'snippet': {'title': ${pyStr(c.youtubeTitle)}, 'description': ${pyStr(c.youtubeDescription)}, 'categoryId': ${pyStr(y.categoryId ?? '22')}, 'tags': ${JSON.stringify(c.tags)}, 'defaultLanguage': ${pyStr(y.defaultLanguage ?? 'hi')}, 'defaultAudioLanguage': ${pyStr(y.defaultAudioLanguage ?? 'hi')}}, 'status': {'privacyStatus': 'private', 'publishAt': ${pyStr(pub)}, 'selfDeclaredMadeForKids': ${y.madeForKids ? 'True' : 'False'}}}
+body = {'id': ${pyStr(video)}, 'snippet': {'title': ${pyStr(c.youtubeTitle)}, 'description': ${pyStr(c.youtubeDescription)}, 'categoryId': ${pyStr(y.categoryId ?? '22')}, 'tags': ${JSON.stringify(c.tags)}, 'defaultLanguage': ${pyStr(y.defaultLanguage ?? 'hi')}, 'defaultAudioLanguage': ${pyStr(y.defaultAudioLanguage ?? 'hi')}}, 'status': {${o.unlisted ? `'privacyStatus': 'unlisted'` : `'privacyStatus': 'private', 'publishAt': ${pyStr(pub)}`}, 'selfDeclaredMadeForKids': ${y.madeForKids ? 'True' : 'False'}, 'license': 'youtube', 'embeddable': True, 'publicStatsViewable': True, 'containsSyntheticMedia': False}}
 res, err = proxy_execute('PUT', 'https://www.googleapis.com/youtube/v3/videos', 'youtube', query_params={'part': 'snippet,status'}, body=body)
-out = {'ok': not err, 'error': str(err)[:200] if err else None}
+extras = 'set'
+if err:
+    for k in ('containsSyntheticMedia', 'publicStatsViewable', 'license', 'embeddable'): body['status'].pop(k, None)
+    res, err = proxy_execute('PUT', 'https://www.googleapis.com/youtube/v3/videos', 'youtube', query_params={'part': 'snippet,status'}, body=body)
+    extras = 'refused by YouTube, set without them'
+out = {'ok': not err, 'error': str(err)[:200] if err else None, 'extras': extras}
+if not err:
+    p, perr = proxy_execute('PUT', 'https://www.googleapis.com/youtube/v3/videos', 'youtube', query_params={'part': 'paidProductPlacementDetails'}, body={'id': ${pyStr(video)}, 'paidProductPlacementDetails': {'hasPaidProductPlacement': False}})
+    out['paidPromotion'] = 'No' if not perr else str(perr)[:120]
 if not err and ${pyStr(r.records?.coverYoutubeUrl ?? '')}:
     t, terr = run_composio_tool('YOUTUBE_UPDATE_THUMBNAIL', {'videoId': ${pyStr(video)}, 'thumbnailUrl': ${pyStr(r.records?.coverYoutubeUrl ?? '')}})
     out['thumbnail'] = 'set' if not terr else str(terr)[:160]
@@ -443,7 +488,7 @@ async function runSchedule(id: string, signal: AbortSignal): Promise<'approved'>
   if (istToMs(at) < Date.now() + 20 * 60_000) throw new ReelError('That time is too close or past: pick another.');
   const platforms = series().platforms ?? ['facebook', 'youtube'];
   if (r.dry) {
-    patch(id, (x) => { const q = rec(x); q.posts = { ...(platforms.includes('facebook') ? { facebook: { video: 'dry', at } } : {}), ...(platforms.includes('youtube') ? { youtube: { id: 'dry', at } } : {}) }; q.reports.schedule = `${q.reports.schedule ?? ''}\n\n[dry] Nothing was sent. Would schedule ${platforms.join(' + ')} at ${slotLabel(at).label}.`; });
+    patch(id, (x) => { const q = rec(x); q.posts = { ...(platforms.includes('facebook') ? { facebook: { video: 'dry', at } } : {}), ...(platforms.includes('youtube') ? { youtube: { id: 'dry', at, ...(series().youtube?.pinBeforePublic ? { unlisted: true } : {}) } } : {}) }; q.reports.schedule = `${q.reports.schedule ?? ''}\n\n[dry] Nothing was sent. Would schedule ${platforms.join(' + ')} at ${slotLabel(at).label}.`; });
     return 'approved';
   }
   if (!r.records?.videoUrl) throw new ReelError('The video’s download link is missing (the file stage gives it).');
@@ -459,14 +504,23 @@ async function runSchedule(id: string, signal: AbortSignal): Promise<'approved'>
     say(id, 'schedule', 'YouTube: fetching the video into Composio’s sandbox');
     const d = await workbench(youtubeCode(r, at, 'download'), 'Fetch the approved episode video for its YouTube upload.');
     if (!d.ok) throw new ReelError(`YouTube: the video couldn’t be fetched (${d.error ?? ''})`);
-    say(id, 'schedule', 'YouTube: uploading (private)');
-    const u = await workbench(youtubeCode(r, at, 'upload'), 'Upload the approved episode to the owner’s YouTube channel as private.');
+    const unlisted = !!series().youtube?.pinBeforePublic;
+    say(id, 'schedule', `YouTube: uploading (${unlisted ? 'unlisted, for the pin-before-public test' : 'private'})`);
+    const u = await workbench(youtubeCode(r, at, 'upload', '', { unlisted }), `Upload the approved episode to the owner’s YouTube channel as ${unlisted ? 'unlisted' : 'private'}.`);
     if (!u.ok || !u.video) throw new ReelError(`YouTube: ${u.error ?? 'the upload gave no video id'}. Look in YouTube Studio before trying again, so it isn’t uploaded twice.`);
-    patch(id, (x) => { const q = rec(x); q.posts = { ...q.posts, youtube: { id: String(u.video), at } }; });
-    say(id, 'schedule', 'YouTube: the publish time, language, tags and thumbnail');
-    const s = await workbench(youtubeCode(r, at, 'settings', String(u.video)), 'Set the approved publish time and settings of the uploaded episode.');
+    patch(id, (x) => { const q = rec(x); q.posts = { ...q.posts, youtube: { id: String(u.video), at, ...(unlisted ? { unlisted: true } : {}) } }; });
+    say(id, 'schedule', 'YouTube: the publish time, language, tags, licence, embedding, altered content and thumbnail');
+    const s = await workbench(youtubeCode(r, at, 'settings', String(u.video), { unlisted }), 'Set the approved publish time and settings of the uploaded episode.');
     if (!s.ok) throw new ReelError(`YouTube: uploaded (${u.video}, private) but the publish time didn’t take: ${s.error ?? ''}. Set it in YouTube Studio, or press Run again.`);
-    log(id, 'schedule', 'info', `YouTube scheduled (${u.video}); thumbnail: ${s.thumbnail ?? 'none given'}`);
+    log(id, 'schedule', 'info', `YouTube ${unlisted ? 'uploaded unlisted (the Studio pass pins the comment, then schedules it; the box makes sure 60 min before the slot)' : 'scheduled'} (${u.video}); thumbnail: ${s.thumbnail ?? 'none given'}; licence, embedding, stats, altered content: ${s.extras}; paid promotion: ${s.paidPromotion ?? 'not set'}`);
+    // the series playlist: made once, its id kept in series.json
+    try {
+      say(id, 'schedule', 'YouTube: adding it to the series playlist');
+      const pl = await workbench(youtubeCode(r, at, 'playlist', String(u.video), { playlist: series().youtubePlaylist ?? '' }), 'Add the uploaded episode to the series playlist (made once if missing).');
+      if (pl.playlist && pl.playlist !== series().youtubePlaylist) setSeriesField('youtubePlaylist', pl.playlist);
+      if (pl.playlist) patch(id, (x) => { const q = rec(x); if (q.posts?.youtube) q.posts.youtube.playlist = pl.playlist; });
+      log(id, 'schedule', pl.ok ? 'info' : 'error', pl.ok ? `Added to the playlist ${pl.playlist}${pl.created ? ' (made now)' : ''}` : `Playlist not set: ${pl.error ?? 'no answer'}`);
+    } catch (err) { log(id, 'schedule', 'error', `Playlist not set: ${(err as Error).message}`); }
   }
   return 'approved';
 }
@@ -477,6 +531,9 @@ async function runFollowup(id: string): Promise<boolean> {
   const at = r.posts?.youtube?.at ?? r.posts?.facebook?.at ?? r.slot;
   if (!at) throw new ReelError('Nothing is scheduled yet.');
   const t = istToMs(at), tasks: ShowcaseTask[] = [];
+  // the Studio pass first (right after the upload), then the box's guard an hour before the slot when the video went up unlisted
+  if (r.posts?.youtube?.id) tasks.push({ kind: 'studio', due: Date.now(), state: 'waiting' });
+  if (r.posts?.youtube?.unlisted) tasks.push({ kind: 'publishguard', due: t - 60 * 60_000, state: 'waiting' });
   if (r.posts?.youtube?.id) tasks.push({ kind: 'pin', due: t + (sr.commentOffsetMin ?? 10) * 60_000, state: 'waiting' });
   tasks.push({ kind: 'perf', due: t + (sr.perfCheckHours ?? 24) * 3600_000, state: 'waiting' });
   if (r.records?.videoUrl) tasks.push({ kind: 'unshare', due: Math.min(t, Date.now() + 60 * 60_000), state: 'waiting' });
@@ -487,8 +544,12 @@ async function runFollowup(id: string): Promise<boolean> {
 export function tickFollowups() {
   for (const e of allEpisodes().filter((x) => isShowcase(x) && !x.archived && x.showcase?.tasks.length)) inSeries(seriesOf(e), () => {
     const r = rec(e), sid = seriesOf(e);
+    // the box's own safety net first: a PC job that is still out (the Studio pass with the PC off) must never hold it back
+    const guard = r.tasks.find((t) => t.kind === 'publishguard');
+    if (guard?.state === 'waiting' && guard.due <= Date.now()) guardPublish(e.id);
     for (const t of r.tasks) {
       const name = jobName(e.num, 'followup', t.kind);
+      if (t.kind === 'publishguard') continue;
       if (t.state === 'sent') {
         const res = readJson<JobResult>(path.join(jobsDir(sid), `${name}.result.json`));
         if (!res || res.id !== t.job) return; // still out: the next one waits (one job per episode at a time)
@@ -504,6 +565,19 @@ export function tickFollowups() {
       }
     }
   });
+}
+/** An hour before the slot: a video that went up unlisted for the pin test is made private and scheduled at the slot (the same PUT the Studio pass makes in Studio, so doing it twice is harmless). */
+function guardPublish(id: string) {
+  const e = getEpisode(id)!, r = rec(e), video = r.posts?.youtube?.id, at = r.posts?.youtube?.at ?? r.slot;
+  patch(id, (x) => { const k = rec(x).tasks.find((q) => q.kind === 'publishguard'); if (k) { k.state = 'sent'; k.at = now(); } });
+  const done = (ok: boolean, note: string) => { patch(id, (x) => { const k = rec(x).tasks.find((q) => q.kind === 'publishguard'); if (k) { k.state = ok ? 'done' : 'failed'; k.note = note; k.at = now(); } }); log(id, 'followup', ok ? 'info' : 'error', `Publish guard: ${note}`); };
+  if (r.dry || !video || video === 'dry' || !at) return done(true, 'nothing to do (dry or no video)');
+  void (async () => {
+    try {
+      const s = await workbench(youtubeCode(r, at, 'settings', video), 'Make sure the approved episode is private and scheduled at its approved time (the pin-before-public test’s safety net).');
+      done(!!s.ok, s.ok ? `private and scheduled at ${at} IST (${s.extras})` : `not set: ${s.error ?? 'no answer'}. Set the schedule in YouTube Studio now.`);
+    } catch (err) { done(false, `${(err as Error).message}. Set the schedule in YouTube Studio now.`); }
+  })();
 }
 export function initShowcase() {
   if (process.env.HEYZUBI_NO_SCHEDULER) return;
