@@ -129,7 +129,8 @@ async function pcStage(id: string, stage: StageId, signal: AbortSignal, o: { pha
     patch(id, (x) => { rec(x).jobs[stage] = j; });
   }
   const dir = jobsDir(sid), at = (t: number) => new Date(t).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
-  say(id, stage, `Waiting for the PC to take it (written ${at(job.writtenAt)} IST)`);
+  // after a restart the job may be the PC's already: say so, not that it waits to be taken
+  say(id, stage, job.state === 'taken' && job.takenAt ? `The PC is working on it (since ${at(job.takenAt)} IST)` : `Waiting for the PC to take it (written ${at(job.writtenAt)} IST)`);
   try {
     for (;;) {
       await sleep(4000, signal);
