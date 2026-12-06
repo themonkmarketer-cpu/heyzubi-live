@@ -648,6 +648,102 @@ async function whatsapp(t: Tab, j: Job): Promise<Posted> {
 }
 const DO: Record<Platform, (t: Tab, j: Job) => Promise<Posted>> = { instagram, facebook, youtube, whatsapp };
 
+// ---------- WhatsApp: the owner's approved chats (a series' posting.json "whatsappChats") ----------
+// The guarded flow of the series' own tool (bohratoons/tools/wa_chats.py): one send per chat; no other chat is ever
+// opened (a number by its own link, a group only by an exact title match whose composer names it); a chat with a typed
+// draft is left alone; never Escape or Enter; Send pressed once, after the composer reads back right; never sent again.
+export interface WaChat { kind: 'phone' | 'group'; target: string; title: string }
+/** The approved chats, in order: {phone, chat} for a number, {group} for a group (or {kind, target, title}). */
+export function waChats(): WaChat[] {
+  const list = (accounts() as { whatsappChats?: any[] }).whatsappChats;
+  if (!Array.isArray(list)) return [];
+  return list.map((c): WaChat | null => {
+    if (c?.kind === 'phone' || c?.kind === 'group') return c.target && c.title ? { kind: c.kind, target: String(c.target), title: String(c.title) } : null;
+    if (c?.phone && c?.chat) return { kind: 'phone', target: String(c.phone).replace(/\D/g, ''), title: String(c.chat) };
+    if (c?.group) return { kind: 'group', target: String(c.group), title: String(c.group) };
+    return null;
+  }).filter((c): c is WaChat => !!c && !!c.target);
+}
+async function whatsappChat(t: Tab, chat: WaChat, file: string, cap: string, o: { dry: boolean; signal: AbortSignal; sending: () => void; say: (s: string) => void }): Promise<Posted> {
+  const label = `${chat.kind === 'group' ? 'Type a message to group ' : 'Type a message to '}${chat.title}`;
+  o.say(`WhatsApp: opening ${chat.title}`);
+  await t.go(chat.kind === 'phone' ? `https://web.whatsapp.com/send?phone=${encodeURIComponent(chat.target)}` : 'https://web.whatsapp.com/');
+  const st = await t.wait('WhatsApp Web', 90, () => t.ev(() => (document.querySelector('#pane-side') ? 'in' : document.querySelector('[data-ref], canvas[aria-label]') ? 'qr' : null)));
+  if (st === 'qr') throw new ReelError('WhatsApp isn’t linked on the posting browser. Say “sign in to whatsapp” and scan the code with your phone.');
+  await sleep(4000);
+  const composer = () => t.ev(() => { const b = document.querySelector<HTMLElement>('#main footer [contenteditable=true]'); return { label: b?.getAttribute('aria-label') ?? null, draft: (b?.innerText ?? '').trim(), title: (document.querySelector<HTMLElement>('#main header')?.innerText ?? '').split('\n')[0], invalid: [...document.querySelectorAll<HTMLElement>('[role=dialog]')].some((d) => /invalid|not on WhatsApp/i.test(d.innerText)) }; });
+  if (chat.kind === 'group') {
+    // the exact title only; a community's Announcements or a message-search hit is tried and refused by its composer label
+    await t.fill('#side [role=textbox]', chat.target);
+    await sleep(4000);
+    const hits = await t.ev((title: string) => [...document.querySelectorAll<HTMLElement>('#pane-side span[title]')].filter((s) => s.getAttribute('title') === title).length, chat.target);
+    if (!hits) throw new ReelError(`WhatsApp: the group “${chat.title}” wasn’t found. Nothing was opened or sent.`);
+    let found = false;
+    for (let h = 0; h < hits && !found; h++) {
+      await t.click('#pane-side span[title]', { text: chat.target, scroll: true, seconds: 10, ...(h ? { last: true } : {}) });
+      for (let i = 0; i < 8 && !found; i++) { await sleep(750); found = (await composer()).label === label; }
+    }
+    if (!found) throw new ReelError(`WhatsApp: no chat named “${chat.title}” with a composer of its own. Nothing was sent.`);
+  }
+  let c = await composer();
+  for (let i = 0; i < 30 && !c.label && !c.invalid; i++) { await sleep(1000); c = await composer(); }
+  if (c.invalid) throw new ReelError(`WhatsApp: ${chat.target} isn’t on WhatsApp. Nothing was sent.`);
+  if (c.label !== label || c.title !== chat.title) throw new ReelError(`WhatsApp opened “${c.title || c.label || 'nothing'}”, not “${chat.title}”. Nothing was sent.`);
+  if (c.draft) throw new ReelError(`WhatsApp: “${chat.title}” has a message typed in it already; it is left as it is. Nothing was sent.`);
+  o.say(`WhatsApp: loading the reel for ${chat.title}`);
+  await t.choose(file, async () => {
+    if (!await t.spot('[role=menuitem]', { text: 'Photos & videos', starts: true, scroll: false })) { await t.click('#main button[aria-label="Attach"],#main [role=button][aria-label="Attach"]', { scroll: false }); await sleep(1500); }
+    await t.click('[role=menuitem]', { text: 'Photos & videos', starts: true, scroll: false });
+  });
+  const COMPOSE = '[contenteditable=true][aria-label="Add a caption"]';
+  await t.wait('WhatsApp’s composer', 90, () => t.ev((s: string) => (document.querySelector(s) && [...document.querySelectorAll('video')].some((v) => v.duration > 0) ? true : null), COMPOSE));
+  await t.click(COMPOSE, { scroll: false });
+  await t.send('Input.insertText', { text: cap });
+  await sleep(1500);
+  const read1 = () => t.ev((s: string) => ({ cap: (document.querySelector<HTMLElement>(s)?.innerText ?? '').trim(), send: document.querySelectorAll('[aria-label="Send 1 selected"]').length, title: (document.querySelector<HTMLElement>('#main header')?.innerText ?? '').split('\n')[0] }), COMPOSE);
+  const r = await read1(), ok = same(r.cap, cap) && r.send === 1 && r.title === chat.title;
+  const discard = async () => { await t.click('[aria-label="Close"]', { scroll: false }).catch(() => {}); await sleep(900); await t.click('button,[role=button]', { text: 'Discard', scroll: false, seconds: 5 }).catch(() => {}); };
+  if (!ok || o.dry) {
+    await discard();
+    if (!ok) throw new ReelError(`WhatsApp’s composer for “${chat.title}” didn’t read back right (${same(r.cap, cap) ? 'caption right' : 'the caption differs'}, ${r.send === 1 ? 'one Send' : `${r.send} Send buttons`}, chat “${r.title}”). Nothing was sent.`);
+    return { status: 'ready', note: `“${chat.title}”: the reel and the caption were in the composer and were discarded. Nothing was sent.` };
+  }
+  if (o.signal.aborted) { await discard(); throw new ReelError('Stopped before Send.'); }
+  o.sending();
+  await t.click('[aria-label="Send 1 selected"]', { scroll: false });
+  // WhatsApp draws emoji as pictures: the row is found by the caption's plain words before the first emoji
+  const key = cap.replace(/[^\x20-\x7E].*$/, '').trim().slice(0, 40);
+  let row = '';
+  for (let i = 0; i < 60 && !row; i++) { await sleep(2000); row = await t.ev((k: string) => { const m = [...document.querySelectorAll<HTMLElement>('#main [role=row]')].slice(-4).reverse().find((x) => x.innerText.includes(k)); return m && !m.querySelector('[data-icon="msg-time"]') ? m.innerText.slice(-60).replace(/\n/g, ' ') : ''; }, key); }
+  if (!row) throw new ReelError(`Send was pressed once in “${chat.title}”, but the message isn’t shown as sent yet. It is not sent again: look at the chat on your phone.`);
+  return { status: 'scheduled', note: `Sent to “${chat.title}”.` };
+}
+/**
+ * The episode's reel to each approved chat that hasn't had it, in the order of posting.json, one at a time. `sending`
+ * is told before each Send (so a restart never sends it again); `done` after each chat. With `dry`, nothing is sent.
+ */
+export async function postChats(ep: Episode, o: { signal: AbortSignal; dry?: boolean; skip: string[]; sending: (title: string) => void; done: (title: string, r: Posted | { error: string }) => void; say: (t: string) => void }): Promise<void> {
+  if (busy) throw new ReelError('The posting browser is busy.');
+  const pack = ep.pack!, dir = epFile(ep, pack.folder!), file = path.join(dir, 'whatsapp-status.mp4');
+  const cap = (fs.existsSync(path.join(dir, 'caption-whatsapp-chats.txt')) ? fs.readFileSync(path.join(dir, 'caption-whatsapp-chats.txt'), 'utf8') : pack.whatsapp ?? '').replace(/\s+/g, ' ').trim();
+  if (!fs.existsSync(file) || fs.statSync(file).size > 9_900_000) throw new ReelError('The WhatsApp copy of the reel is missing or over 10 MB.');
+  if (!cap) throw new ReelError('There is no WhatsApp caption for the chats.');
+  busy = true;
+  try {
+    for (const chat of waChats().filter((c) => !o.skip.includes(c.title))) {
+      if (o.signal.aborted) break;
+      let tab: Tab | null = null;
+      try {
+        tab = await Tab.open('about:blank', o.signal, [1680, 900]);
+        o.done(chat.title, await whatsappChat(tab, chat, file, cap, { dry: !!o.dry, signal: o.signal, sending: () => o.sending(chat.title), say: o.say }));
+      } catch (e) {
+        // never a picture: the chat list would be in it
+        o.done(chat.title, { error: o.signal.aborted ? 'Stopped.' : e instanceof ReelError ? e.message : `The page didn’t work as expected (${String((e as Error).message).slice(0, 120)}).` });
+      } finally { await tab?.close(); }
+    }
+  } finally { busy = false; await closeBrowser(); }
+}
+
 // ---------- the daily YouTube comment ----------
 export interface PinJob { label: string; id: string; text: string }
 export interface Pinned { label: string; id: string; result: 'pinned' | 'already' | 'not public' | 'would pin' | 'failed'; note?: string }

@@ -5,9 +5,9 @@ import { db, now } from '../db.js';
 import { primaryBotId } from '../engine.js';
 import { appendRow } from '../store.js';
 import { musts } from './checks.js';
-import { openForSignIn, PLATFORMS, postAll, postingBusy, postStatus, signedIn, TITLE, unscheduleAll, type Platform } from './poster.js';
+import { openForSignIn, PLATFORMS, postAll, postChats, postingBusy, postStatus, signedIn, TITLE, unscheduleAll, waChats, type Platform } from './poster.js';
 import { approve, flow, hold, isRunning, left, release, start } from './stages.js';
-import { allEpisodes, getEpisode, inSeries, istToMs, log, patch, ReelError, seriesOf, slotLabel, spent } from './store.js';
+import { allEpisodes, getEpisode, inSeries, istToMs, log, patch, ReelError, series, seriesOf, slotLabel, spent } from './store.js';
 import { stagesOf, type Episode, type StageId } from './types.js';
 import { gateNote } from './profile.js';
 
@@ -291,7 +291,9 @@ export function askSchedule(id: string, words: string, dry = false, retry = 0): 
   if (!dry) ask = ask.filter((k) => k !== 'whatsapp'); // posted at its time, not now
   const signal = hold(id, 'schedule'), l = slotLabel(p.slot);
   const state = (fn: (x: Episode) => void) => patch(id, (x) => { x.stages.schedule.status = 'running'; fn(x); });
-  state((x) => { x.stages.schedule.progress = 'Starting'; if (dry) return; x.schedule.method = 'heyzubi'; x.schedule.askedAt = now(); for (const k of ask) x.schedule.results[k] = { status: 'asked', at: now() }; if (wa) x.schedule.results.whatsapp = { status: 'scheduled', due: p.slot!, at: now(), note: `HeyZubi posts it to My Status at ${slotLabel(p.slot!).label}.` }; });
+  // a series may post its Status before the slot and its chats after it (series.json whatsapp offsets); Leo's Status is at the slot
+  const wo = series().whatsapp, statusAt = shiftSlot(p.slot!, Number(wo?.statusOffsetMin) || 0), chatsOn = wa && waChats().length > 0;
+  state((x) => { x.stages.schedule.progress = 'Starting'; if (dry) return; x.schedule.method = 'heyzubi'; x.schedule.askedAt = now(); for (const k of ask) x.schedule.results[k] = { status: 'asked', at: now() }; if (wa) x.schedule.results.whatsapp = { status: 'scheduled', due: statusAt, at: now(), note: `HeyZubi posts it to My Status at ${slotLabel(statusAt).label}.` }; if (chatsOn) x.schedule.chatsDue = shiftSlot(p.slot!, Number(wo?.chatsOffsetMin) || 0); });
   log(id, 'schedule', dry ? 'run' : 'approve', `${dry ? 'Trying out' : 'Scheduling'} ${ask.join(', ')} for ${l.label}${words ? `. “${words.slice(0, 120)}”` : ''}`);
   void (async () => {
     const told = new Set<string>();
@@ -311,7 +313,7 @@ export function askSchedule(id: string, words: string, dry = false, retry = 0): 
       if (!(err instanceof ReelError)) console.warn('[reels] schedule:', err);
       if (dry) post(id, m, { error: true }); else for (const k of ask) if (!told.has(k)) markSchedule(id, k, 'failed', '', m, 'HeyZubi');
     } finally {
-      if (!dry && wa) post(id, `**WhatsApp Status: waiting for its time.** I post it to My Status at ${l.label}, after one more check.`);
+      if (!dry && wa) post(id, `**WhatsApp Status: waiting for its time.** I post it to My Status at ${slotLabel(statusAt).label}, after one more check.${chatsOn ? ` Then the reel goes to your ${waChats().length} approved chats at ${slotLabel(shiftSlot(p.slot!, Number(wo?.chatsOffsetMin) || 0)).label}, each once.` : ''}`);
       release(id);
       try {
         patch(id, (x) => {
@@ -333,6 +335,42 @@ export function askSchedule(id: string, words: string, dry = false, retry = 0): 
   })();
   if (!ask.length) return `WhatsApp Status: I post it to My Status at ${l.label}.`;
   return dry ? `Trying it out on ${ask.join(', ')}: everything is filled in and checked, and Schedule is not pressed.` : `Scheduling ${ask.join(', ')} for ${l.label}, one after the other. I report each one here.`;
+}
+/** A slot moved by some minutes, still as IST ("2026-12-09T18:25"). */
+export const shiftSlot = (at: string, min: number) => (min ? new Date(istToMs(at) + min * 60_000 + 5.5 * 3600_000).toISOString().slice(0, 16) : at);
+/**
+ * The approved chats of an episode whose time has come (from 2 minutes before to an hour after): each chat once, in
+ * order, never again after HeyZubi stopped mid-send. Returns true when it started one (the posting browser is then busy).
+ */
+function chatsDue(): boolean {
+  for (const e of allEpisodes()) {
+    const due = e.schedule.chatsDue;
+    if (!due || !e.pack?.folder || isRunning(e.id) || e.archived) continue;
+    const late = (Date.now() - istToMs(due)) / 60_000;
+    if (late < -2) continue;
+    const titles = inSeries(seriesOf(e), () => waChats().map((c) => c.title)), had = e.schedule.chats ?? {};
+    const stuck = Object.entries(had).filter(([, r]) => r.status === 'sending').map(([k]) => k);
+    if (stuck.length) patch(e.id, (x) => { for (const k of stuck) x.schedule.chats![k] = { status: 'failed', at: now(), note: 'HeyZubi stopped while this was being sent. It is not sent again: look at the chat on your phone.' }; });
+    const left = titles.filter((t) => !had[t] && !stuck.includes(t));
+    if (!left.length) continue;
+    if (late > 60) { patch(e.id, (x) => { for (const t of left) (x.schedule.chats ??= {})[t] = { status: 'failed', at: now(), note: 'Its time passed more than an hour ago; nothing was sent.' }; }); post(e.id, `**WhatsApp chats: not sent.** Their time (${slotLabel(due).label}) passed more than an hour ago while HeyZubi couldn’t send them.`, { error: true }); continue; }
+    let signal: AbortSignal;
+    try { signal = hold(e.id, 'schedule'); } catch { continue; }
+    const skip = titles.filter((t) => !left.includes(t));
+    void inSeries(seriesOf(e), () => postChats(e, {
+      signal, skip, say: () => {},
+      sending: (t) => patch(e.id, (x) => { (x.schedule.chats ??= {})[t] = { status: 'sending', at: now() }; }),
+      done: (t, r) => {
+        const err = 'error' in r ? r.error : '';
+        // a chat that failed before Send can be tried again by the owner; one that was being sent never is
+        patch(e.id, (x) => { const was = x.schedule.chats?.[t]?.status; (x.schedule.chats ??= {})[t] = err ? { status: 'failed', at: now(), note: was === 'sending' ? `${err} It is not sent again.` : err } : { status: 'sent', at: now(), note: (r as { note: string }).note }; });
+        log(e.id, 'schedule', err ? 'error' : 'info', `WhatsApp chat “${t}”: ${err || 'sent'}`);
+        post(e.id, err ? `**WhatsApp “${t}”: not sent.** ${err}` : `**WhatsApp “${t}”: sent.**`, err ? { error: true } : {});
+      },
+    })).catch((err) => post(e.id, `**WhatsApp chats: stopped.** ${(err as Error).message}`, { error: true })).finally(() => release(e.id));
+    return true;
+  }
+  return false;
 }
 /** Opens the posting browser on the team member's screen, at the first account that still needs a sign-in. */
 /** WhatsApp has no scheduler: HeyZubi posts each waiting Status when its time comes (from 2 minutes before to an hour after). */
@@ -361,6 +399,7 @@ export function initStatusPosts() {
   const tick = () => {
     if (postingBusy() || statusBusy) return;
     if (queuedStatus()) return;
+    if (chatsDue()) return;
     for (const e of allEpisodes()) {
       const r = e.schedule.results.whatsapp;
       if (!r || r.status !== 'scheduled' || !r.due || isRunning(e.id)) continue;

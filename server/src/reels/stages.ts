@@ -18,7 +18,7 @@ import { audience, gated, hasPlatformRule, partsConf, isEnglish, platformsFor, p
 import { buildOwnEdit } from './own-edit.js';
 import { drawKeyframes, lipsync, ownQuote, ownStoryboard, partSeconds, refreshPart } from './own-render.js';
 import { ownWay, recordLines, recordsLines, retime, scriptChecks as ownScriptChecks, scriptShape as ownScriptShape, seriesMember, tidyScript } from './own.js';
-import { ensureTopviewFunds } from './poster.js';
+import { accounts, ensureTopviewFunds, waChats } from './poster.js';
 
 const running = new Map<string, { stage: StageId; ctrl: AbortController }>();
 /** Told when a step starts, waits for the owner or stops (flow.ts puts it in the Zubi window). */
@@ -893,6 +893,8 @@ export function writePack(e: Episode): string {
   const put = (f: string, t: string) => fs.writeFileSync(path.join(dir, f), t);
   put('caption-us-ig.txt', p.instagram); put('caption-us-fb.txt', p.facebook); put('comment-ig.txt', p.commentInstagram); put('comment-fb.txt', p.commentFacebook); put('alt-text.txt', p.altText);
   if (p.youtubeComment) put('comment-youtube.txt', p.youtubeComment);
+  // the approved chats (a series' posting.json whatsappChats) get the short line and the Instagram follow link
+  if (p.whatsapp && p.platforms.includes('whatsapp') && waChats().length) { const h = (accounts().instagram?.handle || series().handle || '').replace(/^@/, ''); put('caption-whatsapp-chats.txt', `${p.whatsapp}${h ? ` Follow us on Instagram: https://www.instagram.com/${h}/` : ''}`); }
   if (p.whatsapp && p.platforms.includes('whatsapp')) { put('caption-whatsapp.txt', p.whatsapp); const w = epFile(e, 'whatsapp/status.mp4'); if (fs.existsSync(w)) fs.copyFileSync(w, path.join(dir, 'whatsapp-status.mp4')); }
   put('youtube.txt', `${p.youtubeTitle}\n\n${p.youtubeDescription}\n\nTags: ${p.youtubeTags.join(', ')}`);
   put('keywords.json', JSON.stringify({ keywords: p.keywords, facebook_tags: p.facebookTags, youtube_title: p.youtubeTitle }, null, 1));
