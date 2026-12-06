@@ -181,7 +181,7 @@ export interface ShowcaseRecord {
   page?: { url?: string; slug?: string; systemeId?: string; thankYouId?: string; paypal?: string; published?: boolean };
   /** Where the file stage put things; the three links are temporary (anyone with the link) for the schedule, taken back by the unshare follow-up. */
   records?: { drive?: string; videoUrl?: string; coverYoutubeUrl?: string; coverFacebookUrl?: string; sheetRow?: number; notion?: string };
-  posts?: { facebook?: { video?: string; post?: string; at?: string }; youtube?: { id?: string; at?: string; unlisted?: boolean; playlist?: string } };
+  posts?: { facebook?: { video?: string; post?: string; at?: string }; youtube?: { id?: string; at?: string; unlisted?: boolean; playlist?: string; set?: boolean } };
   tasks: ShowcaseTask[];
   /** The posting time the owner approved ("2026-12-08T19:00", IST). */
   slot?: string | null;

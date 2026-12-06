@@ -391,12 +391,33 @@ function setSeriesField(k: string, v: unknown) {
   j[k] = v; fs.writeFileSync(`${f}.tmp`, JSON.stringify(j, null, 1)); fs.renameSync(`${f}.tmp`, f);
 }
 const pyStr = (v: unknown) => JSON.stringify(String(v ?? ''));
+/**
+ * The sandbox's one result line, read from the raw output strings as Python printed them (valid JSON there): never by
+ * un-escaping the whole answer, which broke on a value with a quote in it (Ep 5's YouTube settings, 7 Dec 2026).
+ */
+export function workbenchResult(r: unknown): any {
+  const seen: unknown[] = [];
+  const find = (v: unknown, depth: number): any => {
+    if (depth > 8 || v == null) return undefined;
+    if (typeof v === 'string') {
+      for (const m of v.matchAll(/@@RESULT (\{[\s\S]*?\}) @@END/g)) { try { return JSON.parse(m[1]); } catch { /* a later match may be the whole line */ } }
+      const t = v.trim();
+      if ((t.startsWith('{') || t.startsWith('[')) && t.includes('@@RESULT')) { try { return find(JSON.parse(t), depth + 1); } catch { return undefined; } }
+      return undefined;
+    }
+    if (typeof v === 'object') {
+      if (seen.includes(v)) return undefined; seen.push(v);
+      for (const x of Object.values(v as Record<string, unknown>)) { const f = find(x, depth + 1); if (f !== undefined) return f; }
+    }
+    return undefined;
+  };
+  return find(r, 0);
+}
 async function workbench(code: string, thought: string, ms = 200_000): Promise<any> {
   const r = await zubiComposio('COMPOSIO_REMOTE_WORKBENCH', { code_to_execute: code, thought }, ms);
-  const text = JSON.stringify(r).replace(/\\"/g, '"');
-  const m = /@@RESULT (\{.*?\}) @@END/.exec(text);
-  if (!m) throw new ReelError(`Composio’s sandbox gave no result (${String(r?.error ?? r?.data?.error ?? '').slice(0, 200) || 'no answer'}).`);
-  return JSON.parse(m[1]);
+  const out = workbenchResult(r);
+  if (out === undefined) throw new ReelError(`Composio’s sandbox gave no result (${String((r as any)?.error ?? (r as any)?.data?.error ?? '').slice(0, 200) || 'no answer'}).`);
+  return out;
 }
 /** Facebook: the Page's token is fetched inside the sandbox and never leaves it. */
 function facebookCode(r: ShowcaseRecord, at: string): string {
@@ -500,6 +521,7 @@ async function runSchedule(id: string, signal: AbortSignal): Promise<'approved'>
     patch(id, (x) => { const q = rec(x); q.posts = { ...q.posts, facebook: { video: String(f.video), at } }; });
     log(id, 'schedule', 'info', `Facebook scheduled (video ${f.video}); cover: ${f.thumbnail ?? 'none given'}`);
   }
+  // YouTube in three parts, each recorded, so Run again picks up where it stopped and never uploads twice
   if (platforms.includes('youtube') && !getEpisode(id)!.showcase!.posts?.youtube?.id) {
     say(id, 'schedule', 'YouTube: fetching the video into Composio’s sandbox');
     const d = await workbench(youtubeCode(r, at, 'download'), 'Fetch the approved episode video for its YouTube upload.');
@@ -509,16 +531,24 @@ async function runSchedule(id: string, signal: AbortSignal): Promise<'approved'>
     const u = await workbench(youtubeCode(r, at, 'upload', '', { unlisted }), `Upload the approved episode to the owner’s YouTube channel as ${unlisted ? 'unlisted' : 'private'}.`);
     if (!u.ok || !u.video) throw new ReelError(`YouTube: ${u.error ?? 'the upload gave no video id'}. Look in YouTube Studio before trying again, so it isn’t uploaded twice.`);
     patch(id, (x) => { const q = rec(x); q.posts = { ...q.posts, youtube: { id: String(u.video), at, ...(unlisted ? { unlisted: true } : {}) } }; });
+  }
+  const yt = getEpisode(id)!.showcase!.posts?.youtube;
+  if (platforms.includes('youtube') && yt?.id && !yt.set) {
+    const unlisted = !!yt.unlisted, vid = String(yt.id);
     say(id, 'schedule', 'YouTube: the publish time, language, tags, licence, embedding, altered content and thumbnail');
-    const s = await workbench(youtubeCode(r, at, 'settings', String(u.video), { unlisted }), 'Set the approved publish time and settings of the uploaded episode.');
-    if (!s.ok) throw new ReelError(`YouTube: uploaded (${u.video}, private) but the publish time didn’t take: ${s.error ?? ''}. Set it in YouTube Studio, or press Run again.`);
-    log(id, 'schedule', 'info', `YouTube ${unlisted ? 'uploaded unlisted (the Studio pass pins the comment, then schedules it; the box makes sure 60 min before the slot)' : 'scheduled'} (${u.video}); thumbnail: ${s.thumbnail ?? 'none given'}; licence, embedding, stats, altered content: ${s.extras}; paid promotion: ${s.paidPromotion ?? 'not set'}`);
+    const s = await workbench(youtubeCode(r, at, 'settings', vid, { unlisted }), 'Set the approved publish time and settings of the uploaded episode.');
+    if (!s.ok) throw new ReelError(`YouTube: uploaded (${vid}, ${unlisted ? 'unlisted' : 'private'}) but its settings didn’t take: ${s.error ?? ''}. Press Run again, or set them in YouTube Studio.`);
+    patch(id, (x) => { const q = rec(x); if (q.posts?.youtube) q.posts.youtube.set = true; });
+    log(id, 'schedule', 'info', `YouTube ${unlisted ? 'uploaded unlisted (the Studio pass pins the comment, then schedules it; the box makes sure 60 min before the slot)' : 'scheduled'} (${vid}); thumbnail: ${s.thumbnail ?? 'none given'}; licence, embedding, stats, altered content: ${s.extras}; paid promotion: ${s.paidPromotion ?? 'not set'}`);
+  }
+  const yp = getEpisode(id)!.showcase!.posts?.youtube;
+  if (platforms.includes('youtube') && yp?.id && yp.set && !yp.playlist) {
     // the series playlist: made once, its id kept in series.json
     try {
       say(id, 'schedule', 'YouTube: adding it to the series playlist');
-      const pl = await workbench(youtubeCode(r, at, 'playlist', String(u.video), { playlist: series().youtubePlaylist ?? '' }), 'Add the uploaded episode to the series playlist (made once if missing).');
+      const pl = await workbench(youtubeCode(r, at, 'playlist', String(yp.id), { playlist: series().youtubePlaylist ?? '' }), 'Add the uploaded episode to the series playlist (made once if missing).');
       if (pl.playlist && pl.playlist !== series().youtubePlaylist) setSeriesField('youtubePlaylist', pl.playlist);
-      if (pl.playlist) patch(id, (x) => { const q = rec(x); if (q.posts?.youtube) q.posts.youtube.playlist = pl.playlist; });
+      if (pl.ok && pl.playlist) patch(id, (x) => { const q = rec(x); if (q.posts?.youtube) q.posts.youtube.playlist = pl.playlist; });
       log(id, 'schedule', pl.ok ? 'info' : 'error', pl.ok ? `Added to the playlist ${pl.playlist}${pl.created ? ' (made now)' : ''}` : `Playlist not set: ${pl.error ?? 'no answer'}`);
     } catch (err) { log(id, 'schedule', 'error', `Playlist not set: ${(err as Error).message}`); }
   }
