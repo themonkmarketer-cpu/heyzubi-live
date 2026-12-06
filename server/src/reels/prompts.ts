@@ -107,9 +107,9 @@ export function imageBody(prompt: string, styleAsset: string, wide: boolean): an
   return { prompt, images: [`tvasset:${styleAsset}`], resolution: '2k', aspect_ratio: wide ? '16:9' : '9:16', output_format: 'png' };
 }
 /** A single shot again: the same cast, locks, style and sound, one timestamp. */
-export function retakeBody(ep: Episode, part: number, shotN: number, note: string, refs: PartRefs, videoAsset: string): { body: any; seconds: number } {
+export function retakeBody(ep: Episode, part: number, shotN: number, note: string, refs: PartRefs, videoAsset: string, cap = 12): { body: any; seconds: number } {
   const s = ep.script!, sr = series(), x = s.parts[part - 1].shots.find((q) => q.n === shotN)!;
-  const seconds = Math.max(4, Math.min(12, Math.ceil(x.end - x.start)));
+  const seconds = Math.max(4, Math.min(cap, Math.ceil(x.end - x.start)));
   const one: Script = { ...s, parts: s.parts.map((p, i) => (i === part - 1 ? { ...p, shots: [{ ...x, n: 1, start: 0, end: seconds, picture: [x.picture, x.line && !x.offscreen && !/mouth/i.test(note) ? 'The mouth of the one who speaks opens and moves clearly with every word from the first frame' : '', note].filter(Boolean).map(sentence).join(' ') }] } : p)) };
   const used = { ...refs, members: refs.members.filter((m) => m.key === x.speaker?.toLowerCase() || new RegExp(`@?${m.name.split(' ')[0]}\\b`, 'i').test(x.picture) || m.key === formula().roles.hero) };
   const names = new Set(used.members.map((m) => m.name));

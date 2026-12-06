@@ -113,6 +113,9 @@ function state(e: Episode): string {
   });
   const open = (e.comments ?? []).filter((c) => !c.done);
   if (open.length) out.push(`THE OWNER'S OPEN COMMENTS: ${open.map((c) => `[${c.id}] ${c.shot ? `Part ${c.part} shot ${c.shot}${c.x !== undefined ? ` at ${Math.round(c.x * 100)}% across, ${Math.round((c.y ?? 0) * 100)}% down` : ''}` : 'whole video'}: ${c.text}`).join(' | ')}`);
+  if (e.render.probes?.length) out.push(`TEST SHOTS (4 s, made before a part is paid for): ${e.render.probes.map((t) => `Part ${t.part} shot ${t.shot} ${t.state}${t.usd ? ` ${usd(t.usd)}` : ''}${t.seen ? ` (${t.seen})` : ''}`).join('; ')}`);
+  const offCast = e.cast.filter((c) => c.lookalike || c.offLock);
+  if (offCast.length) out.push(`CAST WARNINGS: ${offCast.map((c) => `${c.name}${c.lookalike ? ` may be drawn as ${c.lookalike} by the video model` : ''}${c.offLock ? `; picture differs from the description: ${c.offLock}` : ''}`).join(' | ')}`);
   if (e.render.lead) out.push(`Part 1's reference video: ${e.render.lead.key}'s clip cut from Part 2 v${e.render.lead.v}${e.render.lead.doubt ? `; a check doubted it: ${e.render.lead.doubt}` : ''}`);
   out.push(`SCREENS: ${JSON.stringify(s.screens).slice(0, 5000)}`);
   const o = e.edit.options;
@@ -135,7 +138,7 @@ DECISIONS
 {"do":"own_story","text":"the owner's own story, in their words"} when they tell one instead of picking | {"do":"stories"} four different stories | {"do":"script_note","note":"what to change"} writes the script again with their notes, while the script waits for approval
 {"do":"limit","usd":n} the episode's spending limit, only a number the owner wrote | {"do":"mark","platform":"instagram|facebook|youtube|whatsapp","status":"scheduled|live|failed","link":"..."} when the owner says they did it
 FREE
-{"do":"look","part":1|2,"shot":n} eight frames across that shot of the render in use | {"do":"look","part":1|2,"from":s,"to":s} frames between two times | {"do":"look","what":"cut","from":s,"to":s} of the finished cut | {"do":"look","what":"cast","key":"hector"} | {"do":"look","what":"screen","id":"s1"} | {"do":"look","what":"sheet","part":1|2} the contact sheet
+{"do":"look","part":1|2,"shot":n} eight frames across that shot of the render in use | {"do":"look","part":1|2,"from":s,"to":s} frames between two times | {"do":"look","what":"cut","from":s,"to":s} of the finished cut | {"do":"look","what":"cast","key":"hector"} | {"do":"look","what":"screen","id":"s1"} | {"do":"look","what":"sheet","part":1|2} the contact sheet | {"do":"look","what":"test","part":1|2} the 4 s test shot made before that part
 {"do":"lips","part":1|2} checks every spoken line for a mouth that doesn't move
 {"do":"edit_shot","part":1|2,"shot":n,"set":{"picture","camera","line","delivery","speaker","caption","clock","sound","offscreen"}} changes the plan of a shot (and the prompt of its part); a finished render only changes with a retake, or a line with revoice
 {"do":"edit_text","set":{"tip","forward","question","altText","captionLine1","captionStory","location"},"parts":[{"part":1|2,"props","time","light","audio"}]}
@@ -148,7 +151,7 @@ FREE
 {"do":"run","stage":"screens|storyboard|review|edit|cover|package"} a stage that is ready, stopped or out of date (no cost)
 {"do":"comment_done","id":"..."} ticks off one of the owner's comments once it is dealt with | {"do":"remember","text":"..."} a standing note for this episode | {"do":"auto","on":true|false} | {"do":"stop"} stops what is running
 PROPOSE
-{"do":"render"} the parts that are missing | {"do":"retake","part":1|2,"shot":n (leave out for the whole part),"note":"what must be right this time, for the video model"} | {"do":"cast_again","key":"...","what":"image"|"voice","prompt":"..."}
+{"do":"render"} the parts that are missing (add "anyway":true only when the owner says to go on although the 4 s test shot failed) | {"do":"retake","part":1|2,"shot":n (leave out for the whole part),"note":"what must be right this time, for the video model"} ("anyway":true on a whole part, likewise) | {"do":"cast_again","key":"...","what":"image"|"voice","prompt":"..."}
 {"do":"approve","stage":"cast|review|edit|package"} | {"do":"reopen","stage":"..."} | {"do":"rewrite","note":"..."} the whole script again (undoes what came after) | {"do":"run_again","stage":"..."} a stage that is already done
 Every action may carry "why" (one short sentence).`;
 
@@ -192,6 +195,7 @@ async function act(id: string, a: any): Promise<Out> {
       if (a.what === 'cast') { const c = e.cast.find((x) => x.key === String(a.key).toLowerCase()); if (!c?.image) throw new ReelError('That person has no picture.'); return { text: `${c.name}'s own picture is attached.`, image: { label: c.name, file: c.kind === 'series' ? path.join(seriesDir(), c.image) : epFile(e, c.image), rel: c.kind === 'series' ? '' : c.image } }; }
       if (a.what === 'screen') { const q = e.screens.find((x) => x.id === a.id); if (!q) throw new ReelError('That screen isn’t drawn yet.'); return { text: `Screen ${q.id} is attached.`, image: { label: q.title, file: epFile(e, q.png), rel: q.png } }; }
       if (a.what === 'sheet') { const r = e.review[P(a.part) - 1]; if (!r) throw new ReelError('That part hasn’t been reviewed yet.'); return { text: 'The contact sheet is attached.', image: { label: `Part ${P(a.part)}`, file: epFile(e, r.sheet), rel: r.sheet } }; }
+      if (a.what === 'test') { const t = [...(e.render.probes ?? [])].reverse().find((q) => q.part === P(a.part) && q.sheet); if (!t?.sheet) throw new ReelError('That part has no test shot yet.'); return { text: `Three frames of Part ${t.part}'s test shot (shot ${t.shot}), ${t.state}${t.seen ? `: ${t.seen}` : ''}.`, image: { label: `Part ${t.part} test shot`, file: epFile(e, t.sheet), rel: t.sheet } }; }
       if (a.what === 'cut') {
         if (!e.edit.final) throw new ReelError('There is no cut yet.');
         const f = epFile(e, e.edit.final), m = await probe(f), fps = m.fps || 24, from = Math.max(0, Number(a.from) || 0), to = Math.min(m.seconds, Number(a.to) || m.seconds);
@@ -325,15 +329,16 @@ async function act(id: string, a: any): Promise<Out> {
       const want = [2, 1].filter((p) => e.render.parts[p - 1].picked === null);
       if (!want.length) throw new ReelError('Both parts are there. Propose a retake instead.');
       if (!e.stages.storyboard.approvedAt) throw new ReelError('The storyboard isn’t approved yet; the owner does that on its page.');
-      const q = await quoteRender(id, want);
-      return propose({ kind: 'render', label: `Render ${want.map((p) => `Part ${p}`).join(' and ')}, up to ${usd(q)}`, args: {}, usd: q });
+      const q = await quoteRender(id, want), anyway = a.anyway === true;
+      return propose({ kind: 'render', label: `Render ${want.map((p) => `Part ${p}`).join(' and ')}${anyway ? ' without the test shot' : ''}, up to ${usd(q)}`, args: anyway ? { anyway: true } : {}, usd: q });
     }
     case 'retake': {
       const part = P(a.part), shot = a.shot ? Number(a.shot) : undefined, note = S(a.note, 500);
       if (shot) shotOf(part, shot);
       if (!partFile(e, part)) throw new ReelError(`Part ${part} isn’t rendered yet; propose render.`);
       const q = await quoteRetake(id, part, shot, note);
-      return propose({ kind: 'retake', label: `Retake Part ${part}${shot ? ` shot ${shot}` : ''}, up to ${usd(q.usd)}`, args: { part, ...(shot ? { shot } : {}), note }, usd: q.usd });
+      const anyway = !shot && a.anyway === true;
+      return propose({ kind: 'retake', label: `Retake Part ${part}${shot ? ` shot ${shot}` : ''}${anyway ? ' without the test shot' : ''}, up to ${usd(q.usd)}`, args: { part, ...(shot ? { shot } : {}), note, ...(anyway ? { anyway: true } : {}) }, usd: q.usd });
     }
     case 'cast_again': { const c = e.cast.find((x) => x.key === String(a.key).toLowerCase()); if (!c || c.kind === 'series') throw new ReelError('Only this episode’s own new people can be made again.'); const what = a.what === 'voice' ? 'voice' : 'image'; return propose({ kind: 'cast', label: `Make ${c.name}’s ${what === 'voice' ? 'voice' : 'picture'} again${what === 'image' ? ', about $0.04' : ''}${e.stages.cast.status === 'done' ? ' (what came after becomes out of date)' : ''}`, args: { key: c.key, what, ...(a.prompt ? { prompt: S(a.prompt, 2500) } : {}) }, ...(what === 'image' ? { usd: 0.08 } : {}) }); }
     case 'approve': { const s = stageName(a.stage); if (!['cast', 'review', 'edit', 'package'].includes(s)) throw new ReelError('That one is approved on its own page (it needs a choice or a price).'); if (e.stages[s].status !== 'needs_you') throw new ReelError('That stage isn’t waiting for approval.'); return propose({ kind: 'approve', label: `Approve the ${s === 'package' ? 'captions' : s}`, args: { stage: s } }); }
@@ -519,10 +524,10 @@ export async function decide(id: string, msg: number, i: number, yes: boolean): 
       const q = await quoteRender(id, want);
       if (q > (p.usd ?? 0) + 0.02) throw new ReelError(`It is now quoted at up to ${usd(q)}. Ask again for the new price.`);
       log(id, 'render', 'approve', `${p.label} (session window)`);
-      await start(id, 'render');
+      await start(id, 'render', p.args.anyway ? { anyway: true } : {});
       break;
     }
-    case 'retake': await retake(id, { part: p.args.part, shot: p.args.shot, note: p.args.note ?? '', confirmUsd: (p.usd ?? 0) + 0.005 }); break;
+    case 'retake': await retake(id, { part: p.args.part, shot: p.args.shot, note: p.args.note ?? '', confirmUsd: (p.usd ?? 0) + 0.005, anyway: !!p.args.anyway }); break;
     case 'cast':
       if (p.args.prompt) patch(id, (x) => { const m = x.cast.find((q) => q.key === p.args.key); if (m && m.kind !== 'series') m.imagePrompt = p.args.prompt; });
       log(id, 'cast', 'approve', `${p.label} (session window)`);
@@ -643,6 +648,10 @@ async function autoStep(id: string, stage: StageId, what: 'needs' | 'failed') {
       autoSay(id, `the captions are ready, and I wait for the posting slot${e.wantSlot ? ` (${e.wantSlot.replace('T', ' ')} IST is taken or past now)` : ''}. Pick ${slotNames()} on the Schedule tab and I carry on to ${AUTO_NAME[ap.to as AutoTab]}.`, { step: true });
       return;
     }
+    // A new person the video model may draw as one of the series' own (or whose picture differs from its description)
+    // costs a whole part when it goes wrong: that cast is the owner's call, not the autopilot's.
+    const risky = kind === 'cast' ? e.cast.filter((c) => c.lookalike || c.offLock) : [];
+    if (risky.length) return autoEnd(id, `stopped at the cast. ${risky.map((c) => `${c.name}${c.lookalike ? ` may be drawn as ${c.lookalike}` : ''}${c.offLock ? `${c.lookalike ? ', and the' : '’s'} picture differs from the description (${c.offLock})` : ''}`).join('; ')}, even after drawing again. Redraw ${risky.length > 1 ? 'them' : risky[0].name} with a clearly different look, or approve the cast yourself.`, true);
     const o: { pick?: number; ai?: 'yes' | 'later'; words: string } = { words: 'Autopilot' };
     if (kind === 'story') { const p = await pickStory(e); o.pick = p.pick; autoSay(id, `picked story ${p.pick}, “${e.story.options[p.pick - 1]?.title}”. ${p.why}`, { step: true }); }
     if (kind === 'cover') { const p = await pickCover(e); o.pick = p.pick; autoSay(id, `picked cover ${p.pick}. ${p.why}`, { step: true }); }

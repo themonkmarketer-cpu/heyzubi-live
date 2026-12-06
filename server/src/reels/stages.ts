@@ -1,5 +1,6 @@
 // The pipeline: what each stage does, what it waits for, what the owner decides, and what becomes out of date when
 // something before it changes. Nothing that costs money or leaves the app happens without the owner's own click.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { now } from '../db.js';
@@ -11,7 +12,7 @@ import { download, GEN_NAME, genPrefs, hfImageSubmit, hfVideoQuote, hfVideoSubmi
 import { buildPrompt, imageBody, leadKey, named, refsFor, retakeBody, videoBody, videoKey, type PartRefs } from './prompts.js';
 import { buildScreens } from './screens.js';
 import { allEpisodes, ensureDir, epDir, epFile, formula, inSeries, seriesEpisodes, seriesOf, getEpisode, getKey, listEpisodes, log, ownerOf, patch, ReelError, series, seriesDir, seriesText, slots, spent } from './store.js';
-import { STAGES, type CastMember, type Episode, type PartReview, type RenderVersion, type Script, type StageId, type StoryOption } from './types.js';
+import { STAGES, type CastMember, type Episode, type PartReview, type Probe, type RenderVersion, type Script, type Shot, type StageId, type StoryOption } from './types.js';
 import { askJson, autocomplete } from './writer.js';
 import { ensureTopviewFunds } from './poster.js';
 
@@ -184,21 +185,44 @@ export const left = (e: Episode) => Math.max(0, e.capUsd - spent(e));
  * Whether a new person's picture could be mistaken for one of the series' own cast (Leo, Unc): looked at side by side.
  * Returns that character and what to change, or null. A check that can't run says nothing (the owner still sees the cast).
  */
-async function lookalike(e: Episode, key: string, signal: AbortSignal): Promise<{ name: string; how: string } | null> {
+/**
+ * Two questions about a new person's picture, before anything is rendered with it:
+ * 1. Could the video model merge them with one of the series' own? Seedance pulls a side character toward a main one
+ *    who shares two of: age look, hair (colour family, grey, bald), facial hair (any, stubble counts), build, outfit.
+ *    Ep 35 (6 Dec 2026): Ed, 50, greying hair and grey stubble, passed "could a viewer mistake him" and came out as Unc
+ *    in six shots. So the shared features are counted, not judged as a whole.
+ * 2. Does the picture match its own lock? (Ed's said "clean-shaven chin, never a beard" and his sheet had grey stubble.)
+ * Returns the main character they could merge with (and what to change), what is off the lock, or null. A check that
+ * can't run says nothing (the owner still sees the cast).
+ */
+const RISK = ['age', 'hair', 'facialHair', 'build', 'outfit'] as const;
+export async function castCheck(e: Episode, key: string, signal?: AbortSignal): Promise<{ like?: { name: string; how: string; shared: string[] }; offLock?: string } | null> {
   const sr = series(), c = e.cast.find((x) => x.key === key)!;
-  const mains = sr.cast.filter((k) => k.image && fs.existsSync(path.join(seriesDir(), k.image)));
-  if (!mains.length || !c.image) return null;
+  // Only the series' own people who are in this episode: they are the ones the video model can merge them with. All of
+  // the series' recurring cast at once is 12 pictures, which the model refuses (invalid_params), and the old check then
+  // said nothing at all: that is how Ed got through (6 Dec 2026).
+  const inEp = new Set(e.cast.filter((x) => x.kind === 'series').map((x) => x.key));
+  const mains = sr.cast.filter((k) => inEp.has(k.key) && k.image && fs.existsSync(path.join(seriesDir(), k.image))).slice(0, 5);
+  if (!c.image) return null;
   try {
-    const r = await askJson<{ like: string; how: string }>({
-      instructions: 'You compare cartoon characters in one series. A new side character must never be mistakable for one of the series\' main characters. Resembling means a similar face and age look together with the same kind of hair or facial hair (for example a grey beard) or the same clothing style and colours. Different people of the same age are fine when face, hair, facial hair and clothes are clearly different.',
+    type Row = { name: string } & Record<(typeof RISK)[number], boolean>;
+    const r = await askJson<{ mains: Row[]; how: string; lockOk: boolean; lockMiss: string }>({
+      instructions: 'You check a new side character of a cartoon series before a video AI animates them in the same scenes as the series\' main characters. The video AI merges two people who share features, even when a person could tell them apart: an older man with grey stubble beside an older man with a grey beard comes out as the same man. For each main character, mark each feature the new person SHARES with them. age: the same age look (both young adults, or both middle-aged or older). hair: the same colour family (grey, white and greying count as the same; both bald or balding counts). facialHair: both have facial hair of any kind, including stubble or a mustache. build: the same body type. outfit: the same garment type and colour family. Then compare the new picture with its own written description and list only clear differences in face, hair, facial hair, glasses or clothing colours; small drawing differences, pose and props never count.',
       images: [{ label: `New: ${c.name}`, file: epFile(e, c.image) }, ...mains.map((k) => ({ label: `Main character: ${k.name}`, file: path.join(seriesDir(), k.image!) }))],
-      prompt: `Could viewers mistake ${c.name} for ${mains.map((k) => k.name).join(' or ')}? JSON: {"like": "" if not, else that main character's name, "how": "if like: what to change in ${c.name}'s look so they are clearly different, under 25 words"}`,
-      check: (v) => (typeof v?.like === 'string' ? [] : ['"like" must be a string']), tries: 2, minutes: 4, signal,
+      prompt: `${c.name}'s written description: ${c.lock}\nMain characters: ${mains.map((k) => `${k.name} (${k.lock})`).join('; ') || 'none'}.\nJSON: {"mains": [${mains.map((k) => `{"name": "${k.name}", "age": true or false, "hair": true or false, "facialHair": true or false, "build": true or false, "outfit": true or false}`).join(', ')}], "how": "what to change in ${c.name}'s look so they share at most one of these with any main character, under 30 words (empty if nothing)", "lockOk": true or false, "lockMiss": "if not: what in the picture differs from the description, under 25 words"}`,
+      check: (v) => (Array.isArray(v?.mains) && typeof v?.lockOk === 'boolean' ? [] : ['"mains" must be a list and "lockOk" true or false']), tries: 2, minutes: 4, signal,
     });
-    const m = mains.find((k) => r.like && r.like.toLowerCase().includes(k.name.toLowerCase()));
-    return m ? { name: m.name, how: String(r.how ?? '').slice(0, 200) } : null;
-  } catch (err) { if (signal.aborted) throw err; return null; }
+    let like: { name: string; how: string; shared: string[] } | undefined;
+    for (const k of mains) {
+      const row = r.mains.find((x) => String(x?.name ?? '').toLowerCase().includes(k.name.toLowerCase()));
+      const shared = row ? RISK.filter((f) => row[f] === true) : [];
+      if (shared.length >= 2 && (!like || shared.length > like.shared.length)) like = { name: k.name, how: String(r.how ?? '').slice(0, 220), shared };
+    }
+    const offLock = r.lockOk ? undefined : String(r.lockMiss ?? '').slice(0, 200) || 'the picture differs from its description';
+    return like || offLock ? { like, offLock } : null;
+  } catch (err) { if (signal?.aborted) throw err; log(e.id, 'cast', 'info', `${c.name}: the check against ${mains.map((k) => k.name).join(' and ') || 'the series cast'} didn’t run (${(err as Error).message}). Look at the picture yourself.`); return null; }
 }
+const FEATURE: Record<string, string> = { age: 'age look', hair: 'hair colour', facialHair: 'facial hair', build: 'build', outfit: 'outfit' };
 async function makeImage(id: string, key: string, signal: AbortSignal, again = false): Promise<void> {
   let e = getEpisode(id)!;
   const sr = series(), c = e.cast.find((x) => x.key === key)!;
@@ -228,16 +252,19 @@ async function makeImage(id: string, key: string, signal: AbortSignal, again = f
   const asset = await tvUpload(epFile(e, jpg), 'image');
   patch(id, (x) => { const m = x.cast.find((q) => q.key === key)!; m.image = jpg; m.imageAsset = asset; m.imageUsd = (m.imageUsd ?? 0) + res.usd; delete m.task; delete m.taskBy; const l = x.ledger.find((q) => q.task === task); if (l) { l.usd = res.usd; l.state = 'completed'; } });
   e = getEpisode(id)!;
-  // Looked at beside the series' own cast: a lookalike is drawn once more with the difference spelled out, and if it
-  // still looks like them the owner is told on the Cast step.
-  say(id, 'cast', `Checking ${c.name} doesn’t look like ${sr.cast.map((k) => k.name).join(' or ') || 'the series cast'}`);
-  const like = await lookalike(e, key, signal);
-  patch(id, (x) => { const m = x.cast.find((q) => q.key === key)!; if (like) m.lookalike = like.name; else delete m.lookalike; });
-  if (!like) return;
-  log(id, 'cast', 'info', `${c.name} looks like ${like.name}${again ? ' after a second drawing' : ''}: ${like.how}`);
+  // Looked at beside the series' own cast and against its own lock: a picture the video model could merge with a main
+  // character, or one that differs from its lock, is drawn once more with the fix spelled out; if it still fails, the
+  // owner is told on the Cast step (and the autopilot stops there).
+  say(id, 'cast', `Checking ${c.name} can’t be mixed up with ${sr.cast.map((k) => k.name).join(' or ') || 'the series cast'}`);
+  const r = await castCheck(e, key, signal);
+  patch(id, (x) => { const m = x.cast.find((q) => q.key === key)!; if (r?.like) m.lookalike = r.like.name; else delete m.lookalike; if (r?.offLock) m.offLock = r.offLock; else delete m.offLock; });
+  if (!r) return;
+  if (r.like) log(id, 'cast', 'info', `${c.name} shares ${r.like.shared.map((f) => FEATURE[f]).join(', ')} with ${r.like.name}${again ? ' after a second drawing' : ''}: the video model may draw them as ${r.like.name}. ${r.like.how}`);
+  if (r.offLock) log(id, 'cast', 'info', `${c.name}’s picture differs from the description${again ? ' after a second drawing' : ''}: ${r.offLock}`);
   if (again || left(getEpisode(id)!) < est + 0.01) return;
-  patch(id, (x) => { const m = x.cast.find((q) => q.key === key)!; m.imagePrompt = `${m.imagePrompt ?? ''} Unlike ${like.name}: ${like.how}`.slice(0, 2500); });
-  say(id, 'cast', `${c.name} looked like ${like.name}: drawing again`);
+  const fix = [r.like ? `Unlike ${r.like.name}: ${r.like.how}` : '', r.offLock ? `Exactly as described (${c.lock}); not: ${r.offLock}` : ''].filter(Boolean).join(' ');
+  patch(id, (x) => { const m = x.cast.find((q) => q.key === key)!; m.imagePrompt = `${m.imagePrompt ?? ''} ${fix}`.slice(0, 2500); });
+  say(id, 'cast', `${c.name} ${r.like ? `could be mixed up with ${r.like.name}` : 'differs from the description'}: drawing again`);
   await makeImage(id, key, signal, true);
 }
 async function makeVoice(id: string, key: string, signal: AbortSignal) {
@@ -283,6 +310,8 @@ async function runStoryboard(id: string): Promise<boolean> {
     say(id, 'storyboard', `Asking ${GEN_NAME[by]} for the price (free)`);
     quote = 0;
     for (const p of [0, 1]) { const q = await partQuote(by, videoBody(prompts[p], refs[p], sr.refVideoAsset)); quote += q.worst; usual += q.estimate; }
+    // the 4 s test shot before each part that has a new person on screen
+    if (by !== 'kie') for (const p of [1, 2]) { const plan = testPlan(e, p); if (plan) { const t = (await partQuote(by, retakeBody(e, p, plan.shot, '', refs[p - 1], sr.refVideoAsset, 4).body)); quote += t.worst; usual += t.estimate; } }
   }
   patch(id, (x) => {
     x.storyboard = { prompts, chars: prompts.map((q) => q.length), checks, quoteUsd: quote, usualUsd: usual || undefined, quotedAt: now(), refs: refs.map((r, n) => ({ images: r.images.map((i) => i.name), audio: r.audio.map((a) => a.name), video: n === 0 ? `${e.cast.find((c) => c.key === leadKey(s))?.name ?? 'the lead'}, cut from Part 2` : `${formula().names.closer} (this part renders first)` })) };
@@ -339,7 +368,86 @@ async function leadClip(id: string, stage: StageId, signal: AbortSignal): Promis
   return asset;
 }
 
-async function renderOne(id: string, part: number, kind: 'part' | 'shot', o: { shot?: number; note?: string; signal: AbortSignal; stage: StageId }) {
+// ---------- the test shot ----------
+// Before a 30 s part is paid for (about $2.46), one 4 s shot of it (about $0.35) is made with the part's own references,
+// and looked at: is every new person on screen still themselves, or did the video model draw one of the series' own in
+// their place? Ep 35 (6 Dec 2026) lost a whole Part 1 that way. A failed test stops the part; the same test is not paid
+// for twice (a new picture or a changed prompt makes a new one), and only the owner's "render anyway" goes past it.
+const onScreen = (c: CastMember, x: Shot) => ((x.speaker ?? '').toLowerCase() === c.key && !x.offscreen) || named(c, x.picture);
+/** The shot to test in a part: the most new people on screen, beside one of the series' own, a new person speaking. */
+export function testPlan(e: Episode, part: number): { shot: number; keys: string[] } | null {
+  let best: { shot: number; keys: string[] } | null = null, top = -1;
+  for (const x of e.script?.parts[part - 1]?.shots ?? []) {
+    const g = e.cast.filter((c) => c.kind !== 'series' && c.image && onScreen(c, x));
+    if (!g.length) continue;
+    const score = g.length * 4 + (e.cast.some((c) => c.kind === 'series' && onScreen(c, x)) ? 2 : 0) + (g.some((c) => c.key === (x.speaker ?? '').toLowerCase() && !x.offscreen) ? 1 : 0);
+    if (score > top) { top = score; best = { shot: x.n, keys: g.map((c) => c.key) }; }
+  }
+  return best;
+}
+const testSig = (e: Episode, part: number, refs: PartRefs, shot: number) => createHash('sha256').update(JSON.stringify([e.storyboard?.prompts[part - 1] ?? '', refs.images.map((i) => i.asset), shot])).digest('hex').slice(0, 12);
+/** What the test shot costs, when one is still to be made for this part (0 when it has run already or isn't needed). */
+async function testQuote(e: Episode, part: number, refs: PartRefs, video: string): Promise<number> {
+  const plan = testPlan(e, part);
+  if (!plan || (e.render.probes ?? []).some((p) => p.part === part && p.sig === testSig(e, part, refs, plan.shot))) return 0;
+  return (await partQuote(e.render.provider, retakeBody(e, part, plan.shot, '', refs, video, 4).body)).worst;
+}
+async function testShot(id: string, part: number, video: string, o: { signal: AbortSignal; stage: StageId; anyway?: boolean }): Promise<void> {
+  let e = getEpisode(id)!;
+  const plan = testPlan(e, part);
+  if (!plan || e.render.provider === 'kie') return; // kie.ai gets no reference video and has its own record; nothing to compare
+  const refs = partRefs(e, part), sig = testSig(e, part, refs, plan.shot), who = plan.keys.map((k) => e.cast.find((c) => c.key === k)!);
+  const names = who.map((c) => c.name).join(' and ');
+  const failed = (p: Probe) => `Part ${part} hasn’t been started: in a 4 s test of shot ${plan.shot}${p.usd ? ` ($${p.usd.toFixed(2)})` : ''}, ${p.seen}. Rendering the whole part now would most likely come out the same. Redraw ${who.length > 1 ? 'them' : who[0].name} on the Cast tab with a clearly different look (about $0.05), or say “render anyway” to go on without the test.`;
+  const had = (e.render.probes ?? []).find((p) => p.part === part && p.sig === sig);
+  if (had?.state === 'passed') return;
+  if (had?.state === 'failed') { if (o.anyway) { log(id, o.stage, 'approve', `Part ${part}: rendered although its test shot failed (${had.seen})`); return; } throw new ReelError(failed(had)); }
+  if (o.anyway) { log(id, o.stage, 'approve', `Part ${part}: rendered without a test shot`); return; }
+  const by = had?.provider ?? e.render.provider;
+  let task = had?.task;
+  if (!task) {
+    const { body } = retakeBody(e, part, plan.shot, '', refs, video, 4), idem = `${id}-p${part}-test-${sig}`;
+    say(id, o.stage, `Part ${part}: a 4 s test of shot ${plan.shot} first, to see that ${names} stay${who.length > 1 ? '' : 's'} ${who.length > 1 ? 'themselves' : 'the same'}`);
+    const sub = by === 'higgsfield' ? await hfVideoSubmit(body, left(e), idem) : await tvSubmit(MODEL_VIDEO, body, idem, left(e));
+    task = sub.task;
+    patch(id, (x) => {
+      x.render.probes = [...(x.render.probes ?? []).filter((p) => !(p.part === part && p.sig === sig)), { part, sig, shot: plan.shot, state: 'submitted', at: now(), provider: by, task: sub.task, estimate: sub.estimate }];
+      x.ledger.push({ at: now(), what: `Part ${part} test shot ${plan.shot}`, provider: by, model: by === 'higgsfield' ? `Seedance 2.5 (${HF_VIDEO}), 480p, 4 s` : 'Seedance 2.5, 480p, 4 s', task: sub.task, usd: 0, estimate: sub.estimate, state: 'submitted' });
+    });
+    log(id, o.stage, 'spend', `Part ${part} test shot ${plan.shot}: ${GEN_NAME[by]} job started, about $${sub.estimate.toFixed(2)}`);
+  }
+  const setP = (fn: (p: Probe) => void, usd?: number, state?: string) => patch(id, (x) => { const p = x.render.probes?.find((q) => q.part === part && q.sig === sig); if (p) fn(p); const l = x.ledger.find((q) => q.task === task); if (l) { if (usd !== undefined) l.usd = usd; if (state) l.state = state; } });
+  let res;
+  try { res = by === 'higgsfield' ? await hfWait(task, getEpisode(id)!.render.probes?.find((p) => p.sig === sig)?.estimate ?? 0, (t) => say(id, o.stage, `Part ${part}, test shot: ${t === 'created' ? 'waiting to start' : t}`), o.signal) : await tvWait(task, (t) => say(id, o.stage, `Part ${part}, test shot: ${t === 'created' ? 'waiting to start' : t}`), o.signal); }
+  catch (err) {
+    // a job that failed at the provider is sent again next time; one that is still running is waited for again
+    if (/failed at/.test((err as Error).message)) patch(id, (x) => { x.render.probes = (x.render.probes ?? []).filter((p) => !(p.part === part && p.sig === sig)); const l = x.ledger.find((q) => q.task === task); if (l) l.state = 'failed'; });
+    throw err;
+  }
+  e = getEpisode(id)!;
+  const rel = `renders/test-p${part}-${sig}.mp4`, sheet = `review/test-p${part}-${sig}.jpg`;
+  await download(res.outputs[0], epFile(e, rel));
+  setP((p) => { p.file = rel; p.usd = res.usd; }, res.usd, 'completed');
+  await ffmpeg(['-i', epFile(e, rel), '-vf', 'fps=3/4,scale=360:-2,tile=3x1', '-frames:v', '1', '-q:v', '3', epFile(e, sheet)], { signal: o.signal });
+  const mains = e.cast.filter((c) => c.kind === 'series' && c.image), x = e.script!.parts[part - 1].shots.find((q) => q.n === plan.shot)!;
+  say(id, o.stage, `Part ${part}: checking ${names} in the test shot`);
+  let bad: { name: string; ok: boolean; seen: string }[] = [];
+  try {
+    const r = await askJson<{ people: { name: string; ok: boolean; seen: string }[] }>({
+      instructions: 'You check that a short cartoon render kept each new character as themselves. The strip is three frames of one 4 s shot, left to right. Compare only the face, hair, facial hair, age, skin and build with each new person’s own picture. Pose, expression, light, props, framing and small drawing differences never count. ok=false when, where that person should be, someone else is drawn instead (often one of the main characters shown for comparison), or they are not in the shot at all.',
+      images: [{ label: 'Three frames of the test shot, left to right.', file: epFile(e, sheet) }, ...who.map((c) => ({ label: `${c.name}’s own picture (new character).`, file: epFile(e, c.image!) })), ...mains.map((c) => ({ label: `${c.name}, a main character, for comparison.`, file: path.join(seriesDir(), c.image!) }))],
+      prompt: `This shot should show ${names}. ${x.picture}\nHow they must look: ${who.map((c) => c.lock).join(' ')}\nJSON: {"people": [${who.map((c) => `{"name": "${c.name}", "ok": true or false, "seen": "if not: who is drawn there instead, under 12 words"}`).join(', ')}]}`,
+      check: (v) => (Array.isArray(v?.people) ? [] : ['people must be a list']), tries: 2, minutes: 4, signal: o.signal,
+    });
+    bad = r.people.filter((p) => p?.ok === false);
+  } catch (err) { if (o.signal.aborted) throw err; log(id, o.stage, 'info', `Part ${part}: the test shot wasn’t checked (${(err as Error).message}). It is in ${sheet}; look at it yourself.`); }
+  const seen = bad.map((p) => `${p.name} came out as ${String(p.seen || 'someone else').replace(/\.$/, '')}`).join('; ');
+  setP((p) => { p.sheet = sheet; p.state = bad.length ? 'failed' : 'passed'; if (seen) p.seen = seen; });
+  log(id, o.stage, 'info', bad.length ? `Part ${part} test shot ${plan.shot}: ${seen}` : `Part ${part} test shot ${plan.shot}: ${names} look right`);
+  if (bad.length) throw new ReelError(failed(getEpisode(id)!.render.probes!.find((p) => p.part === part && p.sig === sig)!));
+}
+
+async function renderOne(id: string, part: number, kind: 'part' | 'shot', o: { shot?: number; note?: string; signal: AbortSignal; stage: StageId; anyway?: boolean }) {
   let e = getEpisode(id)!;
   const pr = e.render.parts[part - 1];
   let v = pr.versions.find((x) => x.task && ['submitted', 'payment_required'].includes(x.state) && x.kind === kind && x.shot === o.shot);
@@ -349,6 +457,7 @@ async function renderOne(id: string, part: number, kind: 'part' | 'shot', o: { s
     const prompt = e.storyboard!.prompts[part - 1];
     if (kind === 'part' && prompt.length + (o.note ?? '').length > 7500) throw new ReelError(`Part ${part}’s prompt is ${prompt.length.toLocaleString()} characters and the limit is 7,500. Nothing was sent. Shorten a few pictures or props (the Session can do it), then try again.`);
     const video = e.render.provider !== 'kie' && videoKey(e.script!, e.cast, part, o.shot) !== formula().roles.closer ? await leadClip(id, o.stage, o.signal) : series().refVideoAsset;
+    if (kind === 'part') { await testShot(id, part, video, { signal: o.signal, stage: o.stage, anyway: o.anyway }); e = getEpisode(id)!; }
     const body = kind === 'shot' ? retakeBody(e, part, o.shot!, o.note ?? '', refs, video).body : videoBody(o.note ? `${prompt}\n\nMake sure: ${o.note}` : prompt, refs, video);
     v = { v: n, kind, provider: e.render.provider, state: 'quoted', at: now(), key: idem, ...(o.shot ? { shot: o.shot } : {}), ...(o.note ? { note: o.note } : {}) } as RenderVersion;
     patch(id, (x) => { x.render.parts[part - 1].versions.push(v!); });
@@ -426,13 +535,13 @@ async function runRender(id: string, signal: AbortSignal, opts: Record<string, a
   const want: number[] = opts.part ? [Number(opts.part)] : [2, 1].filter((p) => e.render.parts[p - 1].picked === null);
   let rehomed = false;
   for (const p of want) {
-    try { await renderOne(id, p, 'part', { signal, note: opts.note, stage: 'render' }); }
+    try { await renderOne(id, p, 'part', { signal, note: opts.note, stage: 'render', anyway: !!opts.anyway }); }
     catch (err) {
       // the files it refers to are in the old key's workspace: upload them again once, then send it again
       if (rehomed || !WORKSPACE.test((err as Error).message)) throw err;
       rehomed = true;
       await rehomeAssets(id, (t) => say(id, 'render', t));
-      await renderOne(id, p, 'part', { signal, note: opts.note, stage: 'render' });
+      await renderOne(id, p, 'part', { signal, note: opts.note, stage: 'render', anyway: !!opts.anyway });
     }
     if (p === 2 && want.includes(1)) {
       const rv = await reviewPart(getEpisode(id)!, 2, { signal, say: (t) => say(id, 'render', t) });
@@ -509,7 +618,10 @@ export async function quoteRender(id: string, parts: number[]): Promise<number> 
   const e = getEpisode(id)!;
   if (!e.storyboard) throw new ReelError('Build the storyboard first.');
   let n = 0;
-  for (const p of parts) n += (await partQuote(e.render.provider, videoBody(e.storyboard.prompts[p - 1], partRefs(e, p), videoNow(e, p)))).worst;
+  for (const p of parts) {
+    n += (await partQuote(e.render.provider, videoBody(e.storyboard.prompts[p - 1], partRefs(e, p), videoNow(e, p)))).worst;
+    if (e.render.provider !== 'kie') n += await testQuote(e, p, partRefs(e, p), videoNow(e, p));
+  }
   return n;
 }
 /** The cut's options, cleaned. */
@@ -533,6 +645,42 @@ export function changeCut(id: string, b: Record<string, any>) {
   applyCut(now, was);
 }
 
+/**
+ * A new person drawn as someone else (usually one of the series' own) in three or more shots of a part: that is the cast,
+ * not the shots, so the review says so first and retaking those shots is refused (recastBlock). Ep 35: Ed came out as
+ * Unc in six shots, and one shot retake was paid for before anyone saw why.
+ */
+export async function recastCheck(id: string, part: number, signal?: AbortSignal): Promise<PartReview['recast'] | null> {
+  const e = getEpisode(id)!, rv = e.review[part - 1], s = e.script?.parts[part - 1];
+  if (!rv?.sheet || !s || !fs.existsSync(epFile(e, rv.sheet))) return null;
+  const want = e.cast.filter((c) => c.kind !== 'series' && c.image).map((c) => ({ c, shots: s.shots.filter((x) => onScreen(c, x)).map((x) => x.n) })).filter((g) => g.shots.length >= 3);
+  if (!want.length) return null;
+  const mains = e.cast.filter((c) => c.kind === 'series' && c.image);
+  try {
+    const r = await askJson<{ people: { name: string; wrong: number[]; like: string }[] }>({
+      instructions: 'You check that each new character of a cartoon render is drawn as themselves in every shot they are in. The contact sheet has two frames per shot, in order: frames 1 and 2 are shot 1, frames 3 and 4 are shot 2, and so on. Compare only face, hair, facial hair, age and outfit with each new person’s own picture. A shot is wrong only when, where that person should be, someone else is plainly drawn in their place (often one of the main characters shown for comparison). Pose, expression, light and small drawing differences never count.',
+      images: [{ label: `Contact sheet of Part ${part}.`, file: epFile(e, rv.sheet) }, ...want.map((g) => ({ label: `${g.c.name}’s own picture (new character).`, file: epFile(e, g.c.image!) })), ...mains.map((c) => ({ label: `${c.name}, a main character, for comparison.`, file: path.join(seriesDir(), c.image!) }))],
+      prompt: `${want.map((g) => `${g.c.name} should be on screen in shots ${g.shots.join(', ')}. How ${g.c.name} must look: ${g.c.lock}`).join('\n')}\nJSON: {"people": [${want.map((g) => `{"name": "${g.c.name}", "wrong": [shot numbers where someone else is drawn instead], "like": "who is drawn instead, under 8 words"}`).join(', ')}]}`,
+      check: (v) => (Array.isArray(v?.people) ? [] : ['people must be a list']), tries: 2, minutes: 4, signal,
+    });
+    let hit: NonNullable<PartReview['recast']> | null = null;
+    for (const g of want) {
+      const p = r.people.find((q) => String(q?.name ?? '').toLowerCase().includes(g.c.name.toLowerCase()));
+      const wrong = [...new Set((p?.wrong ?? []).map(Number).filter((n) => g.shots.includes(n)))].sort((a, b) => a - b);
+      if (wrong.length >= 3 && (!hit || wrong.length > hit.shots.length)) hit = { key: g.c.key, name: g.c.name, like: String(p?.like || 'someone else').replace(/\.$/, '').slice(0, 60), shots: wrong };
+    }
+    const found = hit;
+    patch(id, (x) => {
+      const q = x.review[part - 1]; if (!q) return;
+      q.notes = q.notes.filter((n) => !n.startsWith('Recast:'));
+      if (found) { q.recast = found; q.notes = [`Recast: ${found.name} came out as ${found.like} in shots ${found.shots.join(', ')}. That is the cast, not the shots, so retaking them is refused: redraw ${found.name} on the Cast tab with a clearly different look, then render Part ${part} again.`, ...q.notes]; }
+      else delete q.recast;
+    });
+    if (found) log(id, 'review', 'info', `Part ${part}: ${found.name} came out as ${found.like} in shots ${found.shots.join(', ')}`);
+    return found;
+  } catch (err) { if (signal?.aborted) throw err; log(id, 'review', 'info', `Part ${part}: the check that everyone is themselves didn’t run (${(err as Error).message}).`); return null; }
+}
+
 async function runReview(id: string, signal: AbortSignal): Promise<boolean> {
   for (const part of [1, 2]) {
     const e = getEpisode(id)!;
@@ -552,6 +700,7 @@ async function runReview(id: string, signal: AbortSignal): Promise<boolean> {
       });
       patch(id, (x) => { x.review[part - 1]!.notes = [...x.review[part - 1]!.notes, ...r.notes.map((n) => String(n).slice(0, 240)).slice(0, 5)]; });
     } catch (err) { if (signal.aborted) throw err; log(id, 'review', 'info', `Part ${part}: the picture check didn’t run (${(err as Error).message}). Look at the contact sheet yourself.`); }
+    await recastCheck(id, part, signal);
   }
   return false;
 }
@@ -710,13 +859,24 @@ export function approve(id: string, stage: StageId, b: Record<string, any>) {
 export async function quoteRetake(id: string, part: number, shot?: number, note = ''): Promise<{ usd: number; left: number }> {
   const e = getEpisode(id)!;
   if (!e.storyboard) throw new ReelError('Build the storyboard first.');
+  recastBlock(e, part, shot);
   const refs = partRefs(e, part);
   const body = shot ? retakeBody(e, part, shot, note, refs, videoNow(e, part, shot)).body : videoBody(note ? `${e.storyboard.prompts[part - 1]}\n\nMake sure: ${note}` : e.storyboard.prompts[part - 1], refs, videoNow(e, part));
-  return { usd: (await partQuote(e.render.provider, body)).worst, left: left(e) };
+  const test = !shot && e.render.provider !== 'kie' ? await testQuote(e, part, refs, videoNow(e, part)) : 0;
+  return { usd: (await partQuote(e.render.provider, body)).worst + test, left: left(e) };
 }
-export async function retake(id: string, o: { part: number; shot?: number; note: string; confirmUsd: number }) {
+/** Refused: retaking one shot of a part where a new person came out as someone else in three or more shots. */
+function recastBlock(e: Episode, part: number, shot?: number) {
+  const r = e.review[part - 1]?.recast;
+  if (!r || !shot || !r.shots.includes(shot)) return;
+  const c = e.cast.find((x) => x.key === r.key);
+  if (c?.imageAsset && e.storyboard?.refData?.[part - 1]?.images.some((i) => i.name === c.name && i.asset !== c.imageAsset)) return; // redrawn since
+  throw new ReelError(`${r.name} came out as ${r.like} in shots ${r.shots.join(', ')} of Part ${part}. That is the cast, not this shot: a retake would most likely come out the same. Redraw ${r.name} on the Cast tab with a clearly different look, then render Part ${part} again.`);
+}
+export async function retake(id: string, o: { part: number; shot?: number; note: string; confirmUsd: number; anyway?: boolean }) {
   const e = getEpisode(id)!;
   if (running.has(id)) throw new ReelError('Wait for the running stage to finish.');
+  recastBlock(e, o.part, o.shot);
   const q = await quoteRetake(id, o.part, o.shot, o.note);
   if (!(o.confirmUsd >= q.usd - 0.005)) throw new ReelError(`That retake is now quoted at up to $${q.usd.toFixed(2)}. Approve that amount to start.`);
   if (q.usd > left(e) + 0.005) throw new ReelError(`That is above what’s left of this episode’s limit ($${left(e).toFixed(2)}).`);
@@ -728,7 +888,7 @@ export async function retake(id: string, o: { part: number; shot?: number; note:
   patch(id, (x) => { cascade(x, at); x.stages[at].status = 'running'; x.stages[at].progress = 'Retaking'; delete x.stages[at].error; });
   void (async () => {
     try {
-      await renderOne(id, o.part, o.shot ? 'shot' : 'part', { shot: o.shot, note: o.note, signal: ctrl.signal, stage: at });
+      await renderOne(id, o.part, o.shot ? 'shot' : 'part', { shot: o.shot, note: o.note, signal: ctrl.signal, stage: at, anyway: o.anyway });
       if (at === 'render') {
         // a part is still missing: the stage waits for it, with the owner's own click
         if (!o.shot) { const rv = await reviewPart(getEpisode(id)!, o.part, { signal: ctrl.signal, say: (t) => say(id, at, t) }); patch(id, (x) => { x.review[o.part - 1] = { ...rv, notes: ['[again]'] }; }); await mouthCheck(id, o.part, ctrl.signal, (t) => say(id, at, t)).catch(() => {}); }

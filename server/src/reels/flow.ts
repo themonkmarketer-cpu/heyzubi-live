@@ -48,7 +48,7 @@ function announce(id: string, stage: StageId, what: 'started' | 'needs' | 'faile
       return;
     }
     case 'cast':
-      post(id, `**The cast is ready:** ${e.cast.map((c) => c.name).join(', ')}. Pictures and voices are on the Cast tab.${e.cast.filter((c) => c.lookalike).map((c) => `\n\n**${c.name} still looks like ${c.lookalike}**, even after drawing again. Tell me how to change ${c.name}'s look, or redraw them on the Cast tab.`).join('')}\n\nReply **approve** and I draw the screens and build the storyboard with its price (free), or tell me who to change.`, { proposals: [gate('cast', 'Approve the cast')] });
+      post(id, `**The cast is ready:** ${e.cast.map((c) => c.name).join(', ')}. Pictures and voices are on the Cast tab.${e.cast.filter((c) => c.lookalike || c.offLock).map((c) => `\n\n**${c.name} ${c.lookalike ? `may be drawn as ${c.lookalike} by the video model` : 'doesn’t match the description'}**${c.lookalike && c.offLock ? ', and doesn’t match the description' : ''}, even after drawing again${c.offLock ? ` (${c.offLock})` : ''}. ${c.lookalike ? 'In Ep 35 that cost a whole part. ' : ''}Tell me how to change ${c.name}'s look, or redraw them on the Cast tab.`).join('')}\n\nReply **approve** and I draw the screens and build the storyboard with its price (free), or tell me who to change.`, { proposals: [gate('cast', 'Approve the cast')] });
       return;
     case 'storyboard': {
       const q = e.storyboard?.quoteUsd ?? null, no = musts(e.storyboard?.checks ?? []);
