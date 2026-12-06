@@ -120,7 +120,7 @@ function seriesAsk(e: Episode, stage: StageId, m: string): boolean {
       return true;
     case 'keyframes': {
       const k = e.keyframes ?? [], q = e.storyboard?.quoteUsd ?? null, bad = musts(e.storyboard?.checks ?? []);
-      const head = `**${k.filter((x) => x.state === 'completed').length} keyframes are ready** on the Keyframes tab${k.some((x) => x.state === 'failed') ? `, and ${k.filter((x) => x.state === 'failed').length} failed` : ''}.`;
+      const nk = k.filter((x) => x.state === 'completed').length, head = `**${nk} keyframe${nk === 1 ? ' is' : 's are'} ready** on the Keyframes tab${k.some((x) => x.state === 'failed') ? `, and ${k.filter((x) => x.state === 'failed').length} failed` : ''}.`;
       if (bad.length) { post(id, `${head} The render prompts need a change first: ${bad.map((c) => `${c.label}${c.detail ? ` (${c.detail})` : ''}`).join('; ')}.`); return true; }
       if (q === null) { post(id, `${head} There is no price for the render yet.`, { proposals: [gate('again', 'Keyframes again', { stage: 'keyframes' })] }); return true; }
       if (q > left(e) + 0.005) { post(id, `${head} Rendering all ${e.render.parts.length} parts costs up to ${usd(q)} and ${m}. Tell me a higher limit, for example “limit $12”.`); return true; }
