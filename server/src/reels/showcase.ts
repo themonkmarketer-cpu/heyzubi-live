@@ -71,6 +71,20 @@ const GUIDE: Partial<Record<StageId, { what: string; keys: string[] }>> = {
   page: { what: 'Workflow steps 16 to 19 for phase "draft": the landing page and the hidden thank-you page as Systeme DRAFTS, the media uploaded, the PayPal link. Check with curl only (step 20). Phase "publish" (only after the owner pressed Publish both in HeyZubi): publish both drafts, check again with curl at 375 px. Never publish in the draft phase.', keys: ['page'] },
   file: { what: 'Workflow step 21: Drive folders (video, covers, ZIP, README), the Sheet row (26 columns), the Notion FB-epNN row. Also give the video and both covers temporary anyone-with-link access for the schedule and put their direct download links in record.records (videoUrl, coverYoutubeUrl, coverFacebookUrl). Post or schedule nothing.', keys: ['records'] },
 };
+/** The exact shape of each record field a PC result may fill: told to the PC in every job, and what HeyZubi reads. */
+const SHAPES: Record<string, string> = {
+  reference: '{"url": "<the reel>", "transcript": "pc/reference/<file>", "blueprint": "pc/reference/<file>", "contactSheet": "pc/reference/<file>"}',
+  caseStudy: '"<channel name: niche, format, the numbers Mahesh shows>" (text)',
+  candidates: '[{"name": "", "handle": "@", "url": "", "firstUpload": "YYYY-MM-DD", "videos": 0, "views": 0, "subscribers": 0, "viewsPerDay": 0, "top": [{"title": "", "views": 0}], "format": "", "why": "", "recommended": false, "numbersAsOf": "YYYY-MM-DD"}] (numbers as numbers)',
+  plugin: '{"name": "<Name> Studio", "command": "/<slug>:make", "folder": "D:/projects/<slug>-plugin", "zip": "pc/plugin/<slug>.zip", "validated": true}',
+  formatDoc: '"pc/plugin/FORMAT.md"',
+  testrun: '{"video": "pc/testrun/final.mp4", "preview": "pc/testrun/<720p>.mp4", "report": "pc/testrun/REPORT.md", "credits": {"kie": 0, "elevenChars": 0}}',
+  voice: '{"chars": 0, "timeline": "pc/voice/timeline.json", "files": ["pc/voice/<file>"]}',
+  render: '{"final": "pc/render/<final>.mp4", "preview": "pc/render/<720p>.mp4", "contactSheet": "pc/render/<file>.jpg", "seconds": 0}',
+  covers: '{"youtube": "pc/covers/<1280x720>.jpg", "facebook": "pc/covers/<1080x1920>.jpg"}',
+  page: '{"url": "https://www.murtazabuildsai.com/<slug>-plugin", "slug": "", "systemeId": "", "thankYouId": "", "paypal": "", "published": false}',
+  records: '{"drive": "", "videoUrl": "", "coverYoutubeUrl": "", "coverFacebookUrl": "", "sheetRow": 0, "notion": ""}',
+};
 const TASK_GUIDE: Record<ShowcaseTask['kind'], string> = {
   pin: 'Workflow step 24, first bullet, as the latest epNN-pinned-comment scheduled task does it: open the YouTube watch page in the owner’s Chrome, check the comment box’s author is the series’ channel, post inputs.comment exactly, pin it, reload and check it is the only one and pinned. If the video isn’t public yet, wait 5 minutes once, then report and stop.',
   perf: 'Workflow step 24, second bullet, as the latest epNN-perf-24h scheduled task does it: READ ONLY on Facebook and YouTube; save the snapshot JSON, append to the Sheet’s Performance tab, set the Sheet summary cell, append (never replace) the Notion row’s Performance section.',
@@ -95,7 +109,8 @@ function writeJob(e: Episode, stage: StageId, o: { phase?: string; task?: Showca
   const body = {
     v: 1, ...job, name, series: { id: sid, name: sr.name, handle: sr.handle, files: ['workflow.md', 'rules.md', 'production-intel.md', 'accounts-and-ids.md', 'pronunciation.md', 'foundation.md', 'formula.json', 'series.json'].filter((f) => fs.existsSync(path.join(seriesDir(), f))) },
     episode: { id: e.id, num: e.num, title: e.title, folder: epDir(e.num, sid) },
-    what: o.task ? TASK_GUIDE[o.task.kind] : GUIDE[stage]?.what ?? `Workflow step for “${stage}”.`,
+    what: o.task ? TASK_GUIDE[o.task.kind] : `${GUIDE[stage]?.what ?? `Workflow step for “${stage}”.`}${(GUIDE[stage]?.keys ?? []).length ? ` Fill record with exactly these shapes: ${(GUIDE[stage]?.keys ?? []).map((k) => `"${k}": ${SHAPES[k] ?? '…'}`).join('; ')}.` : ''}`,
+    shapes: o.task ? {} : Object.fromEntries((GUIDE[stage]?.keys ?? []).map((k) => [k, SHAPES[k] ?? ''])),
     fills: o.task ? [] : GUIDE[stage]?.keys ?? [],
     rules: HARD_RULES,
     inputs: {
@@ -157,7 +172,7 @@ function applyResult(id: string, stage: StageId, job: PcJob, res: JobResult) {
     const r = rec(x);
     r.jobs[stage] = { ...job, state: res.status === 'done' ? 'done' : 'failed', doneAt: now(), ...(res.error ? { note: String(res.error).slice(0, 300) } : {}) };
     // a record field the PC gives keeps what the owner already decided in it (the render's rounds of notes)
-    for (const k of keys) if (res.record && res.record[k] !== undefined) (r as any)[k] = k === 'render' ? { rounds: r.render?.rounds ?? [], ...res.record[k] } : res.record[k];
+    for (const k of keys) if (res.record && res.record[k] !== undefined) (r as any)[k] = normalise(k, res.record[k], r, res.report ?? '');
     r.files[stage] = [...new Set([...(job.phase === 'publish' ? r.files[stage] ?? [] : []), ...files])];
     if (res.report) r.reports[stage] = `${job.phase === 'publish' ? `${r.reports[stage] ?? ''}\n\n---\n\n` : ''}${String(res.report).slice(0, 8000)}`;
     const k = Math.max(0, Number(res.spend?.kieCredits) || 0), c = Math.max(0, Number(res.spend?.elevenChars) || 0);
@@ -493,7 +508,24 @@ export function initShowcase() {
 }
 
 // ---------- checks ----------
-function stageChecks(e: Episode, stage: StageId): Check[] {
+/**
+ * A record field as HeyZubi reads it, whatever shape the PC gave (Ep 5's plugin came back as the ZIP's path alone): the
+ * missing parts come from the plan and the report, and what the owner already decided in it is kept.
+ */
+export function normalise(k: string, v: any, r: ShowcaseRecord, report: string): any {
+  const str = typeof v === 'string' ? v : '';
+  switch (k) {
+    case 'plugin': { const o = str ? (/\.zip$/i.test(str) ? { zip: str } : { folder: str }) : { ...(v ?? {}) }; return { name: r.plan?.pluginName ?? '', command: r.plan?.command ?? '', ...o, validated: typeof o.validated === 'boolean' ? o.validated : /plugin validate[^.]*pass/i.test(report) }; }
+    case 'reference': return { ...r.reference, ...(str ? { blueprint: str } : v ?? {}) };
+    case 'testrun': return str ? { video: str } : v;
+    case 'render': return { rounds: r.render?.rounds ?? [], ...(str ? { final: str } : v ?? {}) };
+    case 'page': return str ? { url: str } : v;
+    case 'voice': return str ? { timeline: str } : v;
+    case 'candidates': return Array.isArray(v) ? v : Array.isArray(v?.candidates) ? v.candidates : v && typeof v === 'object' ? Object.values(v) : [];
+    default: return v;
+  }
+}
+export function stageChecks(e: Episode, stage: StageId): Check[] {
   const r = rec(e), c = (id: string, label: string, ok: boolean, level: 'must' | 'should' = 'must', detail?: string): Check => ({ id, label, ok, level, ...(detail ? { detail } : {}) });
   const capOk = r.spend.kieCredits <= r.caps.kieCredits && r.spend.elevenChars <= r.caps.elevenChars;
   const spendCheck = c('cap', 'Spent inside the caps you set', capOk || !!r.dry, 'must', `${r.spend.kieCredits} of ${r.caps.kieCredits} kie credits, ${r.spend.elevenChars} of ${r.caps.elevenChars} ElevenLabs characters`);
