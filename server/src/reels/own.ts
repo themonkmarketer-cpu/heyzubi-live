@@ -35,8 +35,10 @@ export function guardRules(sr: Series = series()): { test: (t: string) => boolea
     const c = row.split('|').map((x) => x.trim());
     // "(keep; …)": the row only notes what Whisper hears; the spelling stays
     if (c.length < 5 || /^word$/i.test(c[1]) || /\bkeep\b/i.test(c[3])) continue;
-    const right = new Set<string>(c[3].match(DEVA) ?? []);
-    for (const w of new Set<string>(c[2].match(DEVA) ?? [])) if (!right.has(w)) rules.push({ test: (t) => (t.match(DEVA) ?? ([] as string[])).includes(w), problem: `${w} (${c[1]}): write ${[...right].join(' / ') || 'it as the guide says'}` });
+    // "Write it as" may also name what is never written ("मौसी; never ख़ाला or खाला"): those words are refused too
+    const never = c[3].split(/\bnever\b/i).slice(1).join(' '), keep = c[3].split(/\bnever\b/i)[0];
+    const right = new Set<string>(keep.match(DEVA) ?? []);
+    for (const w of new Set<string>([...(c[2].match(DEVA) ?? []), ...(never.match(DEVA) ?? [])])) if (!right.has(w)) rules.push({ test: (t) => (t.match(DEVA) ?? ([] as string[])).includes(w), problem: `${w} (${c[1]}): write ${[...right].join(' / ') || 'it as the guide says'}` });
   }
   return rules;
 }
