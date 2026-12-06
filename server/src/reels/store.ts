@@ -56,7 +56,7 @@ export interface PastEpisode { num: number; title: string; trade: string; aiEmpl
 export interface Series {
   name: string; handle: string; style: string; audio: string; sheetStyle: string; theme: string; refVideoAsset: string; refVideoNote: string;
   closing: string; courseLine: string; courseLineFacebook: string; hashtags: string; commentBase: string; commentBaseFacebook: string; youtubeLink: string;
-  slots: { id: string; time: string; us: string }[]; cast: SeriesCast[]; voices: SeriesVoice[]; history: PastEpisode[]; assetsExpire: string; hookTypes: string[]; styleRefAsset: string; updatedAt: string; youtubePlaylist?: string;
+  slots: { id: string; time: string; us: string }[]; cast: SeriesCast[]; voices: SeriesVoice[]; history: PastEpisode[]; assetsExpire: string; hookTypes: string[]; styleRefAsset: string; updatedAt: string; youtubePlaylist?: string; youtubeHandle?: string;
   /** Local copies (in the series folder) of the style picture and the reference video, so they can be uploaded again to a new TopView workspace. */
   styleRefFile?: string; refVideoFile?: string;
   /** Where this series' episodes go by default (Leo: no Facebook Page from 3 Dec 2026). */
