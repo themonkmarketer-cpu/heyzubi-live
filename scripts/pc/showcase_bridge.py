@@ -21,7 +21,8 @@ Options: --box hermes-box --app ops-heyzubi-live-1 --social /opt/hq/data/social 
          --local <folder>  a folder standing in for the box's social folder (tests; no ssh),
          --work <folder>   where jobs are worked on here (default D:/projects/murtazabuildsaidesi-jobs),
          --permission-mode <mode> for Claude Code (default "auto"; bypassPermissions is refused), --timeout <minutes>,
-         --all  keep taking jobs until none waits (still one at a time).
+         --all  keep taking jobs until none waits (still one at a time),
+         --log <file>  append the output to a file (Task Scheduler runs it with pythonw, every 5 minutes).
 
 Rules it keeps:
 - One job at a time on this PC, and one job per episode (HeyZubi writes only one).
@@ -44,6 +45,10 @@ import time
 from datetime import datetime, timezone
 
 
+# Run from Task Scheduler with pythonw: ssh and Claude Code get no console window of their own.
+HIDDEN = {"creationflags": 0x08000000} if os.name == "nt" else {}
+
+
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -54,7 +59,7 @@ class SshBox:
         self.host, self.app, self.social = host, app, social.rstrip("/")
 
     def sh(self, cmd, stdin=None, timeout=900):
-        r = subprocess.run(["ssh", self.host, "docker exec -i %s sh -c %s" % (self.app, shlex.quote(cmd))], input=stdin, capture_output=True, timeout=timeout)
+        r = subprocess.run(["ssh", self.host, "docker exec -i %s sh -c %s" % (self.app, shlex.quote(cmd))], input=stdin, capture_output=True, timeout=timeout, **HIDDEN)
         if r.returncode != 0:
             raise RuntimeError((r.stderr or b"").decode("utf-8", "replace").strip()[:300] or "ssh failed")
         return r.stdout
@@ -267,7 +272,7 @@ def run_claude(job, here, out, a):
         raise SystemExit("bypassPermissions is refused: the owner's gates and Claude Code's own checks both stay on.")
     cmd = ["claude", "-p", prompt_for(job, here), "--permission-mode", a.permission_mode, "--output-format", "json"]
     try:
-        r = subprocess.run(cmd, cwd=here, capture_output=True, timeout=a.timeout * 60, text=True, encoding="utf-8", errors="replace")
+        r = subprocess.run(cmd, cwd=here, capture_output=True, timeout=a.timeout * 60, text=True, encoding="utf-8", errors="replace", **HIDDEN)
         tail = (r.stdout or "")[-1500:] + (r.stderr or "")[-500:]
     except subprocess.TimeoutExpired:
         tail = "Claude Code ran longer than %d minutes" % a.timeout
@@ -335,7 +340,12 @@ def main():
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--permission-mode", default="auto")
     ap.add_argument("--timeout", type=int, default=240)
+    ap.add_argument("--log", default="", help="append what it says (and any error) to this file: for Task Scheduler")
     a = ap.parse_args()
+    if a.log:
+        os.makedirs(os.path.dirname(os.path.abspath(a.log)), exist_ok=True)
+        sys.stdout = sys.stderr = open(a.log, "a", encoding="utf-8", buffering=1)
+        print("--- %s %s" % (now_iso(), a.cmd))
     box = LocalBox(a.local) if a.local else SshBox(a.box, a.app, a.social)
     if a.cmd == "status":
         check_in(box)
