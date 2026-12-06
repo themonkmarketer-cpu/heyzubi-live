@@ -275,10 +275,12 @@ async function runCaptions(id: string, signal: AbortSignal): Promise<boolean> {
       prompt: `Write the YouTube and Facebook copy (workflow step 15) for this episode.\nPlugin page: ${page}\nUTM campaign: ${camp}\nPrice line (exactly): ${sr.offer?.priceLine ?? ''}\nScript title: ${r.script.title}\nSearched phrase: ${r.script.keyword}\nFeatured channel: ${JSON.stringify(featured(r) ?? { name: r.featured })}\nPlugin: ${r.plan.pluginName} (${r.plan.command})\nScene starts for the chapters (from the voice timeline):\n${epText(e, r.voice?.timeline, 20_000) || '(not known: list the chapters without times and say so)'}\nScript:\n${r.script.lines.map((l) => `${l.chapter}: ${l.hindi}`).join('\n')}\n${(r.notes.captions ?? []).length ? `The owner's notes, binding: ${r.notes.captions!.join(' | ')}` : ''}\n\nAnswer JSON: {"youtubeTitle": "", "youtubeDescription": "", "tags": [], "facebookTitle": "", "facebookCaption": "", "keywords": []}`,
       check: (x) => captionProblems(x, r, camp).filter((p) => !p.startsWith('~')),
     });
-  const comment = String(sr.commentBase ?? '').replace('<Plugin>', r.plan.pluginName).replace('<slug>', `${r.plan.slug}-plugin`).replace('<epNN_plugin>', camp).replace('<episode question>', r.script.question.replace(/^aap batao:\s*/i, ''));
+  const comment = String(sr.commentBase ?? '').replace('<Plugin>', r.plan.pluginName).replace('<slug>', `${r.plan.slug}-plugin`).replace('<epNN_plugin>', camp).replace('<episode question>', commentQuestion(r.script.question));
   patch(id, (x) => { const q = rec(x); q.captions = { ...c, pinnedComment: comment }; q.checks.captions = stageChecks(x, 'captions'); });
   return true;
 }
+/** The episode's question as the pinned comment's template ends ("💬 Aap batao: <episode question>") needs it: no second "Aap", no second "comment mein batao". */
+export const commentQuestion = (q: string) => q.trim().replace(/^aap batao:\s*/i, '').replace(/^aap\s+/i, '').replace(/\s*comment mein batao[.!]?\s*$/i, '');
 function captionProblems(c: NonNullable<ShowcaseRecord['captions']>, r: ShowcaseRecord, camp: string): string[] {
   const sr = series(), y = sr.youtube ?? {}, out: string[] = [], all = [c.youtubeTitle, c.youtubeDescription, c.facebookTitle, c.facebookCaption, ...(c.tags ?? [])].join('\n');
   if ((c.youtubeTitle ?? '').length > (y.titleMax ?? 97)) out.push(`the YouTube title is ${c.youtubeTitle.length} characters (at most ${y.titleMax ?? 97})`);
