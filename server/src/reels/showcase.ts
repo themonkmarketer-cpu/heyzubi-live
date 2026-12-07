@@ -54,6 +54,24 @@ const writeAtomic = (f: string, data: unknown) => { ensureDir(f); fs.writeFileSy
 /** A file of the episode as text, '' when it isn't there (or is too big to hand to the writer). */
 const epText = (e: Episode, rel: string | undefined, max = 60_000) => { if (!rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) return ''; try { const f = epFile(e, rel); return fs.statSync(f).size > max * 4 ? '' : fs.readFileSync(f, 'utf8').slice(0, max); } catch { return ''; } };
 
+/** Width and height of an episode's JPG or PNG (the header only), or null. */
+function imageSize(e: Episode, rel: string | undefined): [number, number] | null {
+  if (!rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) return null;
+  try {
+    const fd = fs.openSync(epFile(e, rel), 'r'), b = Buffer.alloc(256 * 1024), n = fs.readSync(fd, b, 0, b.length, 0); fs.closeSync(fd);
+    if (b.readUInt32BE(0) === 0x89504e47) return [b.readUInt32BE(16), b.readUInt32BE(20)];
+    for (let i = 2; i + 9 < n;) {
+      if (b[i] !== 0xff) { i++; continue; }
+      const m = b[i + 1];
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)];
+      i += 2 + b.readUInt16BE(i + 2);
+    }
+  } catch { /* missing or unreadable */ }
+  return null;
+}
+const sizeOk = (e: Episode, rel: string | undefined, w: number, h: number) => { const z = imageSize(e, rel); return !!z && z[0] === w && z[1] === h; };
+const fileKb = (e: Episode, rel: string) => { try { return fs.statSync(epFile(e, rel)).size / 1024; } catch { return Infinity; } };
+
 // ---------- the PC jobs ----------
 export const jobsDir = (sid: string) => path.join(showDir(sid), 'jobs');
 const jobName = (num: number, stage: StageId, task?: string) => `ep${two(num)}-${stage}${task ? `-${task}` : ''}`;
@@ -67,7 +85,7 @@ const GUIDE: Partial<Record<StageId, { what: string; keys: string[] }>> = {
   voice: { what: 'Workflow step 9: voice inputs.record.script.lines with the series voice (pronunciation.md first), Whisper-check the risky lines, write timeline.json. Characters only inside inputs.cap.elevenChars; report characters and the balance before and after.', keys: ['voice'] },
   build: { what: 'Workflow steps 10 and 11: the HyperFrames project from the voiced timeline (shell, BRIEF.md, parallel scene builders, real assets only, lint, snapshots), and the audio mix.', keys: [] },
   render: { what: 'Workflow step 12: render 1080p30, mux, a 720p preview, a contact sheet; check for blank screens and that on-screen numbers match the voice. Put the final, the preview and the contact sheet in the out folder.', keys: ['render'] },
-  covers: { what: 'Workflow steps 13 and 14 (the method Murtaza approved on 7 Dec 2026 for Ep 1 to 5). 13) Three YouTube thumbnails (1280x720 JPG, under 2 MB), one for each of 3 DIFFERENT styles from the Content Suite gallery (https://app.aisystemssociety.io/content-suite, in Murtaza’s Chrome; the library images’ YouTube ids give the full-size reference from i.ytimg.com): never a reference in inputs.usedStyles, and not the same creator twice in this episode; rotate creators from the last episode. Keep each reference’s composition, typography, colours and hierarchy, and fill it with THIS episode’s real content only: frames of the final render (ffmpeg stills, placed as they are, tone-graded at most), real screens and thumbnails the video shows, the Claude tile, and Murtaza’s real Drive photo (head-and-shoulders rembg cutouts, graded only: thumbnails/kit/me). Nothing AI-generated or redrawn, no invented numbers: every number is one the video says or shows. Headlines at most 4 words, about 24 characters, no trailing full stop. His FULL face in every one: head top, both ears, chin and the whole beard inside the frame, never cut by the edge and never covered by text (shoulders may run off); use a head-and-shoulders cutout, never a tight one. Build them as HTML rendered by headless Chrome (the kit and Ep 1 to 5 examples: G:/My Drive/murtazabuildsaidesi/thumbnails/kit/README.md). Check every one against its reference and the footage, and make a compare sheet (each reference small above our thumbnail). The first variant is the proposed main one. 14) The vertical Facebook cover (1080x1920) in the style of the main thumbnail, same real assets. Spend nothing.', keys: ['covers'] },
+  covers: { what: 'Workflow steps 13 and 14 (the method Murtaza approved on 7 Dec 2026 for Ep 1 to 5). 13) Three YouTube thumbnails (1280x720 JPG, under 2 MB), one for each of 3 DIFFERENT styles from the Content Suite gallery (https://app.aisystemssociety.io/content-suite, in Murtaza’s Chrome; the library images’ YouTube ids give the full-size reference from i.ytimg.com): never a reference in inputs.usedStyles, and not the same creator twice in this episode; rotate creators from the last episode. Keep each reference’s composition, typography, colours and hierarchy, and fill it with THIS episode’s real content only: frames of the final render (ffmpeg stills, placed as they are, tone-graded at most), real screens and thumbnails the video shows, the Claude tile, and Murtaza’s real Drive photo (head-and-shoulders rembg cutouts, graded only: thumbnails/kit/me). Nothing AI-generated or redrawn, no invented numbers: every number is one the video says or shows. Headlines at most 4 words, about 24 characters, no trailing full stop. His FULL face in every one: head top, both ears, chin and the whole beard inside the frame, never cut by the edge and never covered by text (shoulders may run off); use a head-and-shoulders cutout, never a tight one. Build them as HTML rendered by headless Chrome (the kit and Ep 1 to 5 examples: G:/My Drive/murtazabuildsaidesi/thumbnails/kit/README.md). Check every one against its reference and the footage, and make a compare sheet (each reference small above our thumbnail). The first variant is the proposed main one. 14) The vertical Facebook reel cover (1080x1920 JPG): the vertical version of the main thumbnail, same gallery style, same real frames and photo. His whole face inside the reel’s safe area (y 230 to 1500: Facebook’s top bar above, the caption and buttons below), nothing that matters outside it; fade the cutout’s shoulders into the background (bottom and sides, clear of the ears) so the bust doesn’t end in a hard edge. The kit’s build_fb.py has Ep 1 to 4’s. Spend nothing.', keys: ['covers'] },
   page: { what: 'Workflow steps 16 to 19 for phase "draft": the landing page and the hidden thank-you page as Systeme DRAFTS, the media uploaded, the PayPal link. Check with curl only (step 20). Phase "publish" (only after the owner pressed Publish both in HeyZubi): publish both drafts, check again with curl at 375 px. Never publish in the draft phase.', keys: ['page'] },
   file: { what: 'Workflow step 21: Drive folders (video, covers, ZIP, README), the Sheet row (26 columns), the Notion FB-epNN row. Also give the video and both covers temporary anyone-with-link access for the schedule and put their direct download links in record.records (videoUrl, coverYoutubeUrl, coverFacebookUrl). Post or schedule nothing.', keys: ['records'] },
 };
@@ -463,6 +481,18 @@ else:
         img = requests.get(${pyStr(cover)}, timeout=60).content
         t = requests.post(f'{g}/{vid}/thumbnails', data={'is_preferred': 'true', 'access_token': tok}, files={'source': ('cover.jpg', img, 'image/jpeg')}, timeout=60).json()
         out['thumbnail'] = True if t.get('success') else (t.get('error') or {}).get('message', 'not set')
+        if t.get('success'):
+            try:
+                import io
+                from PIL import Image, ImageChops, ImageStat
+                th = requests.get(f'{g}/{vid}/thumbnails', params={'fields': 'uri,is_preferred', 'access_token': tok}, timeout=30).json()
+                pref = [x for x in th.get('data', []) if x.get('is_preferred')]
+                fb = Image.open(io.BytesIO(requests.get(pref[0]['uri'], timeout=60).content)).convert('RGB')
+                ours = Image.open(io.BytesIO(img)).convert('RGB')
+                diff = sum(ImageStat.Stat(ImageChops.difference(ours.resize((108, 192)), fb.resize((108, 192)))).mean) / 3
+                out['thumbnailCheck'] = f'{fb.size[0]}x{fb.size[1]}, difference {diff:.1f} of 255'
+            except Exception as ex:
+                out['thumbnailCheck'] = f'not read back: {str(ex)[:120]}'
 tok = None
 print('@@RESULT ' + json.dumps(out) + ' @@END')`;
 }
@@ -533,7 +563,7 @@ async function runSchedule(id: string, signal: AbortSignal): Promise<'approved'>
     const f = await workbench(facebookCode(r, at), 'Schedule the approved episode on the owner’s Facebook Page (approved in HeyZubi).');
     if (!f.ok) throw new ReelError(`Facebook: ${f.error ?? 'not scheduled'}`);
     patch(id, (x) => { const q = rec(x); q.posts = { ...q.posts, facebook: { video: String(f.video), at } }; });
-    log(id, 'schedule', 'info', `Facebook scheduled (video ${f.video}); cover: ${f.thumbnail ?? 'none given'}`);
+    log(id, 'schedule', 'info', `Facebook scheduled (video ${f.video}); cover: ${f.thumbnail ?? 'none given'}${f.thumbnailCheck ? ` (read back: ${f.thumbnailCheck})` : ''}`);
   }
   // YouTube in three parts, each recorded, so Run again picks up where it stopped and never uploads twice
   if (platforms.includes('youtube') && !getEpisode(id)!.showcase!.posts?.youtube?.id) {
@@ -673,7 +703,9 @@ export function stageChecks(e: Episode, stage: StageId): Check[] {
         c('styles', '3 different gallery styles, 3 creators', st.length === 3 && new Set(keys).size === 3 && new Set(st.map((x) => x.creator.toLowerCase())).size === 3, 'must', st.map((x) => `${x.creator}${x.name ? ` (${x.name})` : ''}`).join(', ')),
         c('fresh', 'No style an earlier episode used', !reused.length, 'must', reused.join(', ')),
         c('compare', 'A sheet next to the references', !!r.covers?.compare, 'should'),
-        c('fb', 'The vertical Facebook cover', !!r.covers?.facebook), spendCheck];
+        c('ytsize', 'Each thumbnail 1280x720, under 2 MB', v.length > 0 && v.every((f) => sizeOk(e, f, 1280, 720) && fileKb(e, f) < 2048), 'must', v.filter((f) => !sizeOk(e, f, 1280, 720) || fileKb(e, f) >= 2048).map((f) => `${path.basename(f)} ${imageSize(e, f)?.join('x') ?? 'unreadable'}`).join(', ')),
+        c('fb', 'The vertical Facebook cover', !!r.covers?.facebook),
+        c('fbsize', 'The Facebook cover is 1080x1920', !r.covers?.facebook || sizeOk(e, r.covers.facebook, 1080, 1920), 'must', r.covers?.facebook ? imageSize(e, r.covers.facebook)?.join('x') ?? 'unreadable' : ''), spendCheck];
     }
     case 'captions': { const camp = `ep${two(e.num)}_${(r.plan?.slug ?? '').replace(/-/g, '_')}`, p = r.captions ? captionProblems(r.captions, r, camp) : ['no captions']; const must = p.filter((x) => !x.startsWith('~')), should = p.filter((x) => x.startsWith('~')).map((x) => x.slice(1)); return [c('rules', 'SEO v3 and the caption rules', !must.length, 'must', must.join('; ')), c('should', 'Chapters and the searched phrase', !should.length, 'should', should.join('; '))]; }
     case 'page': return [c('url', 'The page link', !!r.page?.url), c('draft', 'Drafts only until you press Publish', !r.page?.published || !!r.decisions.page)];
