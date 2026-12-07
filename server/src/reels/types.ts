@@ -165,9 +165,16 @@ export interface Candidate { name: string; handle?: string; url?: string; firstU
 export interface ShowcaseLine { n: number; chapter: string; hindi: string; onScreen: string; seconds?: number }
 /** A job the PC worker does for one stage (showcase_bridge.py pulls it, runs it with Claude Code, pushes the result). */
 export interface PcJob { id: string; stage: StageId; attempt: number; phase?: string; task?: string; state: 'pending' | 'taken' | 'done' | 'failed' | 'cancelled'; writtenAt: number; takenAt?: number; doneAt?: number; dry?: boolean; note?: string }
-export interface ShowcaseTask { kind: 'pin' | 'perf' | 'unshare' | 'studio' | 'publishguard'; due: number; state: 'waiting' | 'sent' | 'done' | 'failed'; job?: string; note?: string; at?: number }
+export interface ShowcaseTask { kind: 'pin' | 'perf' | 'perf7' | 'unshare' | 'studio' | 'publishguard'; due: number; state: 'waiting' | 'sent' | 'done' | 'failed'; job?: string; note?: string; at?: number }
 /** A Content Suite gallery thumbnail a cover follows: creator, the reference's YouTube id, a short name of the layout, our file. */
 export interface CoverStyle { creator: string; ref?: string; name?: string; file?: string; ep?: number; /** the words on our thumbnail */ headline?: string }
+/** One performance read of an episode: YouTube Studio's numbers, Facebook's, and the changes they point to. */
+export interface PerfRead {
+  at: string;
+  youtube?: { impressions?: number; ctr?: number; views?: number; avd?: string; avgPct?: number; traffic?: Record<string, number>; searchTerms?: string[]; suggestedBy?: string[]; dropAt?: string; dropLine?: number; ranking?: string; abTest?: string };
+  facebook?: { plays?: number; avgWatch?: string };
+  next: string[];
+}
 export interface ShowcaseRecord {
   reference: { url: string; youPick?: boolean; transcript?: string; blueprint?: string; contactSheet?: string };
   /** Text, or what the PC found out about it (channel, niche, format, the numbers Mahesh shows). */
@@ -189,6 +196,8 @@ export interface ShowcaseRecord {
   records?: { drive?: string; videoUrl?: string; coverYoutubeUrl?: string; coverFacebookUrl?: string; sheetRow?: number; notion?: string };
   posts?: { facebook?: { video?: string; post?: string; at?: string }; youtube?: { id?: string; at?: string; unlisted?: boolean; playlist?: string; set?: boolean } };
   tasks: ShowcaseTask[];
+  /** The 24 h and 7-day reads (perf, perf7): Studio's numbers and what to change next (DecodingYT audit, 7 Dec 2026). */
+  perf?: Partial<Record<'perf' | 'perf7', PerfRead>>;
   /** The posting time the owner approved ("2026-12-08T19:00", IST). */
   slot?: string | null;
   /** The owner's decisions at each gate and the notes they sent back: the next job's inputs. */
