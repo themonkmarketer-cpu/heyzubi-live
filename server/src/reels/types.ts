@@ -167,7 +167,7 @@ export interface ShowcaseLine { n: number; chapter: string; hindi: string; onScr
 export interface PcJob { id: string; stage: StageId; attempt: number; phase?: string; task?: string; state: 'pending' | 'taken' | 'done' | 'failed' | 'cancelled'; writtenAt: number; takenAt?: number; doneAt?: number; dry?: boolean; note?: string }
 export interface ShowcaseTask { kind: 'pin' | 'perf' | 'unshare' | 'studio' | 'publishguard'; due: number; state: 'waiting' | 'sent' | 'done' | 'failed'; job?: string; note?: string; at?: number }
 /** A Content Suite gallery thumbnail a cover follows: creator, the reference's YouTube id, a short name of the layout, our file. */
-export interface CoverStyle { creator: string; ref?: string; name?: string; file?: string; ep?: number }
+export interface CoverStyle { creator: string; ref?: string; name?: string; file?: string; ep?: number; /** the words on our thumbnail */ headline?: string }
 export interface ShowcaseRecord {
   reference: { url: string; youPick?: boolean; transcript?: string; blueprint?: string; contactSheet?: string };
   /** Text, or what the PC found out about it (channel, niche, format, the numbers Mahesh shows). */
@@ -175,13 +175,15 @@ export interface ShowcaseRecord {
   plan?: { pluginName: string; command: string; slug: string; mapping: Record<string, string>; topics: { title: string; why: string }[]; recommended: number; topic?: string; spend: { kieCredits: number; elevenChars: number; note: string } };
   plugin?: { name: string; command: string; folder?: string; zip?: string; validated?: boolean };
   testrun?: { video?: string; preview?: string; report?: string; credits?: { kie?: number; elevenChars?: number } };
-  script?: { title: string; keyword: string; question: string; lines: ShowcaseLine[]; approvedAt?: number };
+  /** intro: the line numbers of the first 30 s (the viewer's goal, the problem, the solution), the end reward teased there and paid off late (DecodingYT, 7 Dec 2026). */
+  script?: { title: string; keyword: string; question: string; lines: ShowcaseLine[]; approvedAt?: number; intro?: { goal: number; problem: number; solution: number; reward: number; payoff: number } };
   voice?: { chars?: number; balanceBefore?: number | null; balanceAfter?: number | null; timeline?: string; files?: string[] };
   render?: { final?: string; preview?: string; contactSheet?: string; seconds?: number; rounds: { at: number; notes: string; to: string }[] };
   /** youtube: the main thumbnail (one of variants); variants: the 3 A/B-test thumbnails, one Content Suite gallery style each;
    *  styles: which gallery reference each follows (never one an earlier episode used); compare: the sheet of each next to its reference. */
   covers?: { youtube?: string; facebook?: string; variants?: string[]; styles?: CoverStyle[]; compare?: string };
-  captions?: { youtubeTitle: string; youtubeDescription: string; tags: string[]; facebookTitle: string; facebookCaption: string; keywords: string[]; pinnedComment?: string };
+  /** curiosity: the question the YouTube title and the main thumbnail open together, in one sentence (packaging rule, 7 Dec 2026). */
+  captions?: { youtubeTitle: string; youtubeDescription: string; tags: string[]; facebookTitle: string; facebookCaption: string; keywords: string[]; pinnedComment?: string; curiosity?: string };
   page?: { url?: string; slug?: string; systemeId?: string; thankYouId?: string; paypal?: string; published?: boolean };
   /** Where the file stage put things; the three links are temporary (anyone with the link) for the schedule, taken back by the unshare follow-up. */
   records?: { drive?: string; videoUrl?: string; coverYoutubeUrl?: string; coverFacebookUrl?: string; sheetRow?: number; notion?: string };
