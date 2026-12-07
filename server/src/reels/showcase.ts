@@ -22,7 +22,7 @@ import { py, probe } from './media.js';
 import { speakLine, type VoiceSpec } from './providers.js';
 import { cascade, finish, isRunning, start } from './stages.js';
 import { allEpisodes, ensureDir, epDir, epFile, formula, getEpisode, inSeries, istToMs, log, ownerOf, patch, ReelError, series, seriesDir, seriesOf, seriesText, showDir, slotLabel, slots, type Series } from './store.js';
-import { isShowcase, SHOWCASE_STAGES, type Check, type Episode, type PcJob, type ShowcaseLine, type ShowcaseRecord, type ShowcaseTask, type StageId } from './types.js';
+import { isShowcase, SHOWCASE_STAGES, type Check, type CoverStyle, type Episode, type PcJob, type ShowcaseLine, type ShowcaseRecord, type ShowcaseTask, type StageId } from './types.js';
 import { askJson, autocomplete, wakeApps } from './writer.js';
 
 export const isShowcaseSeries = (sr: Partial<Series> | null | undefined) => sr?.kind === 'showcase';
@@ -67,7 +67,7 @@ const GUIDE: Partial<Record<StageId, { what: string; keys: string[] }>> = {
   voice: { what: 'Workflow step 9: voice inputs.record.script.lines with the series voice (pronunciation.md first), Whisper-check the risky lines, write timeline.json. Characters only inside inputs.cap.elevenChars; report characters and the balance before and after.', keys: ['voice'] },
   build: { what: 'Workflow steps 10 and 11: the HyperFrames project from the voiced timeline (shell, BRIEF.md, parallel scene builders, real assets only, lint, snapshots), and the audio mix.', keys: [] },
   render: { what: 'Workflow step 12: render 1080p30, mux, a 720p preview, a contact sheet; check for blank screens and that on-screen numbers match the voice. Put the final, the preview and the contact sheet in the out folder.', keys: ['render'] },
-  covers: { what: 'Workflow steps 13 and 14: the YouTube thumbnail (1280x720, under 2 MB) and the vertical Facebook cover (1080x1920). A nano-banana photo variant spends kie credits: only inside inputs.cap.', keys: ['covers'] },
+  covers: { what: 'Workflow steps 13 and 14 (the method Murtaza approved on 7 Dec 2026 for Ep 1 to 5). 13) Three YouTube thumbnails (1280x720 JPG, under 2 MB), one for each of 3 DIFFERENT styles from the Content Suite gallery (https://app.aisystemssociety.io/content-suite, in Murtaza’s Chrome; the library images’ YouTube ids give the full-size reference from i.ytimg.com): never a reference in inputs.usedStyles, and not the same creator twice in this episode; rotate creators from the last episode. Keep each reference’s composition, typography, colours and hierarchy, and fill it with THIS episode’s real content only: frames of the final render (ffmpeg stills, placed as they are, tone-graded at most), real screens and thumbnails the video shows, the Claude tile, and Murtaza’s real Drive photo (head-and-shoulders rembg cutouts, graded only: thumbnails/kit/me). Nothing AI-generated or redrawn, no invented numbers: every number is one the video says or shows. Headlines at most 4 words, about 24 characters, no trailing full stop. His FULL face in every one: head top, both ears, chin and the whole beard inside the frame, never cut by the edge and never covered by text (shoulders may run off); use a head-and-shoulders cutout, never a tight one. Build them as HTML rendered by headless Chrome (the kit and Ep 1 to 5 examples: G:/My Drive/murtazabuildsaidesi/thumbnails/kit/README.md). Check every one against its reference and the footage, and make a compare sheet (each reference small above our thumbnail). The first variant is the proposed main one. 14) The vertical Facebook cover (1080x1920) in the style of the main thumbnail, same real assets. Spend nothing.', keys: ['covers'] },
   page: { what: 'Workflow steps 16 to 19 for phase "draft": the landing page and the hidden thank-you page as Systeme DRAFTS, the media uploaded, the PayPal link. Check with curl only (step 20). Phase "publish" (only after the owner pressed Publish both in HeyZubi): publish both drafts, check again with curl at 375 px. Never publish in the draft phase.', keys: ['page'] },
   file: { what: 'Workflow step 21: Drive folders (video, covers, ZIP, README), the Sheet row (26 columns), the Notion FB-epNN row. Also give the video and both covers temporary anyone-with-link access for the schedule and put their direct download links in record.records (videoUrl, coverYoutubeUrl, coverFacebookUrl). Post or schedule nothing.', keys: ['records'] },
 };
@@ -81,7 +81,7 @@ const SHAPES: Record<string, string> = {
   testrun: '{"video": "pc/testrun/final.mp4", "preview": "pc/testrun/<720p>.mp4", "report": "pc/testrun/REPORT.md", "credits": {"kie": 0, "elevenChars": 0}}',
   voice: '{"chars": 0, "timeline": "pc/voice/timeline.json", "files": ["pc/voice/<file>"]}',
   render: '{"final": "pc/render/<final>.mp4", "preview": "pc/render/<720p>.mp4", "contactSheet": "pc/render/<file>.jpg", "seconds": 0}',
-  covers: '{"youtube": "pc/covers/<1280x720>.jpg", "facebook": "pc/covers/<1080x1920>.jpg"}',
+  covers: '{"youtube": "pc/covers/<the main one of the 3>.jpg", "facebook": "pc/covers/<1080x1920>.jpg", "variants": ["pc/covers/<style 1>.jpg", "pc/covers/<style 2>.jpg", "pc/covers/<style 3>.jpg"], "styles": [{"creator": "<gallery creator, e.g. nate-herk>", "ref": "<the YouTube id of the reference thumbnail>", "name": "<the layout in a few words>", "file": "pc/covers/<style N>.jpg"}], "compare": "pc/covers/<compare sheet>.jpg"}',
   page: '{"url": "https://www.murtazabuildsai.com/<slug>-plugin", "slug": "", "systemeId": "", "thankYouId": "", "paypal": "", "published": false}',
   records: '{"drive": "", "videoUrl": "", "coverYoutubeUrl": "", "coverFacebookUrl": "", "sheetRow": 0, "notion": ""}',
 };
@@ -119,8 +119,9 @@ function writeJob(e: Episode, stage: StageId, o: { phase?: string; task?: Showca
     inputs: {
       record, cap: { kieCredits: Math.max(0, r.caps.kieCredits - r.spend.kieCredits), elevenChars: Math.max(0, r.caps.elevenChars - r.spend.elevenChars) },
       notes: r.notes[stage] ?? [], decisions: r.decisions, slot: r.slot ?? null,
+      ...(stage === 'covers' && !o.task ? { usedStyles: usedCoverStyles(e), gallery: 'https://app.aisystemssociety.io/content-suite' } : {}),
       ...(o.task?.kind === 'pin' || o.task?.kind === 'studio' ? { comment: r.captions?.pinnedComment ?? '', youtube: r.posts?.youtube?.id ?? '', pinBeforePublic: !!r.posts?.youtube?.unlisted } : {}),
-      ...(o.task?.kind === 'studio' ? { playlist: { id: series().youtubePlaylist ?? '', title: series().youtube?.playlistTitle ?? `${series().name}: every plugin` }, apiSettingsSet: !!r.posts?.youtube?.set, channelHandle: series().youtubeHandle ?? series().name, slot: r.slot ?? null, thumbnails: [r.covers?.youtube, ...(r.files.covers ?? []).filter((f) => /\.(jpe?g|png)$/i.test(f) && f !== r.covers?.youtube && f !== r.covers?.facebook && !/facebook|1080x1920/i.test(f))].filter(Boolean).slice(0, 3), endScreenVideo: previousYoutube() } : {}),
+      ...(o.task?.kind === 'studio' ? { playlist: { id: series().youtubePlaylist ?? '', title: series().youtube?.playlistTitle ?? `${series().name}: every plugin` }, apiSettingsSet: !!r.posts?.youtube?.set, channelHandle: series().youtubeHandle ?? series().name, slot: r.slot ?? null, thumbnails: testThumbnails(r), endScreenVideo: previousYoutube() } : {}),
       ...(o.task ? { posts: r.posts ?? {}, records: r.records ?? {} } : {}),
     },
     // what the PC should have next to it: the files earlier stages made (inside the episode folder)
@@ -290,6 +291,19 @@ async function searchedPhrases(keyword: string): Promise<{ phrases: string[]; ma
   const got = await Promise.all(qs.map((q) => autocomplete(q, true, { hl: 'hi', gl: 'in' })));
   const phrases = [...new Set(got.flat().map((x) => x.trim()).filter(Boolean))].slice(0, 14);
   return { phrases, mainSearched: got[0].length > 0 };
+}
+/** The gallery styles the series' earlier episodes used: series.json's hand-made list plus every other episode's record. */
+function usedCoverStyles(e: Episode): CoverStyle[] {
+  const sid = seriesOf(e), own = (series().thumbnailStyles ?? []).filter((x) => x.ep !== e.num);
+  const recs = allEpisodes().filter((x) => isShowcase(x) && x.id !== e.id && seriesOf(x) === sid).flatMap((x) => (x.showcase?.covers?.styles ?? []).map((st) => ({ ...st, ep: x.num })));
+  return [...own, ...recs];
+}
+const styleKey = (x: CoverStyle) => (x.ref || `${x.creator}:${x.name ?? ''}`).toLowerCase();
+/** The A/B test's thumbnails: the main one first, then the other variants (older episodes: the covers step's other pictures). */
+function testThumbnails(r: ShowcaseRecord): string[] {
+  const main = r.covers?.youtube;
+  const rest = r.covers?.variants?.length ? r.covers.variants : (r.files.covers ?? []).filter((f) => /\.(jpe?g|png)$/i.test(f) && f !== r.covers?.facebook && !/facebook|1080x1920|compare/i.test(f));
+  return [...new Set([main, ...rest].filter((f): f is string => !!f))].slice(0, 3);
 }
 /** The YouTube id of the latest earlier episode (its end screen and card point there). */
 function previousYoutube(): string {
@@ -651,7 +665,16 @@ export function stageChecks(e: Episode, stage: StageId): Check[] {
     case 'script': { const p = r.script ? scriptProblems(r.script, r) : ['no script']; const must = p.filter((x) => !x.startsWith('~')), should = p.filter((x) => x.startsWith('~')).map((x) => x.slice(1)); return [c('rules', 'The series’ rules and the pronunciation guide', !must.length, 'must', must.slice(0, 6).join('; ')), c('length', 'Seven to eight minutes', !should.length, 'should', should.join('; '))]; }
     case 'voice': return [c('timeline', 'timeline.json is written', !!r.voice?.timeline), spendCheck];
     case 'render': return [c('final', 'The final render is there', !!r.render?.final), c('preview', 'A 720p preview', !!r.render?.preview, 'should')];
-    case 'covers': return [c('yt', 'The YouTube thumbnail', !!r.covers?.youtube), c('fb', 'The vertical Facebook cover', !!r.covers?.facebook), spendCheck];
+    case 'covers': {
+      const v = r.covers?.variants ?? [], st = r.covers?.styles ?? [], keys = st.map(styleKey), used = new Set(usedCoverStyles(e).map(styleKey));
+      const reused = st.filter((x) => used.has(styleKey(x))).map((x) => x.name || x.ref || x.creator);
+      return [c('yt', 'The YouTube thumbnail', !!r.covers?.youtube), c('three', '3 thumbnails for the A/B test', v.length === 3, 'must', `${v.length}`),
+        c('main', 'The main thumbnail is one of the 3', !v.length || v.includes(r.covers?.youtube ?? '')),
+        c('styles', '3 different gallery styles, 3 creators', st.length === 3 && new Set(keys).size === 3 && new Set(st.map((x) => x.creator.toLowerCase())).size === 3, 'must', st.map((x) => `${x.creator}${x.name ? ` (${x.name})` : ''}`).join(', ')),
+        c('fresh', 'No style an earlier episode used', !reused.length, 'must', reused.join(', ')),
+        c('compare', 'A sheet next to the references', !!r.covers?.compare, 'should'),
+        c('fb', 'The vertical Facebook cover', !!r.covers?.facebook), spendCheck];
+    }
     case 'captions': { const camp = `ep${two(e.num)}_${(r.plan?.slug ?? '').replace(/-/g, '_')}`, p = r.captions ? captionProblems(r.captions, r, camp) : ['no captions']; const must = p.filter((x) => !x.startsWith('~')), should = p.filter((x) => x.startsWith('~')).map((x) => x.slice(1)); return [c('rules', 'SEO v3 and the caption rules', !must.length, 'must', must.join('; ')), c('should', 'Chapters and the searched phrase', !should.length, 'should', should.join('; '))]; }
     case 'page': return [c('url', 'The page link', !!r.page?.url), c('draft', 'Drafts only until you press Publish', !r.page?.published || !!r.decisions.page)];
     case 'file': return [c('sheet', 'The Sheet row', !!r.records?.sheetRow, 'should'), c('notion', 'The Notion row', !!r.records?.notion, 'should'), c('video', 'The video’s temporary link for the schedule', !!r.records?.videoUrl || !!r.dry)];

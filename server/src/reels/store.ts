@@ -7,7 +7,7 @@ import { db, now } from '../db.js';
 import { env } from '../env.js';
 import { hub } from '../lib/hub.js';
 import { newId } from '../lib/ids.js';
-import { STAGES, type Episode, type ShowcaseRecord, type Slot, type StageId, type StageState } from './types.js';
+import { STAGES, type CoverStyle, type Episode, type ShowcaseRecord, type Slot, type StageId, type StageState } from './types.js';
 import { partsConf, seriesStages } from './profile.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS reel_episodes (
@@ -57,6 +57,8 @@ export interface Series {
   name: string; handle: string; style: string; audio: string; sheetStyle: string; theme: string; refVideoAsset: string; refVideoNote: string;
   closing: string; courseLine: string; courseLineFacebook: string; hashtags: string; commentBase: string; commentBaseFacebook: string; youtubeLink: string;
   slots: { id: string; time: string; us: string }[]; cast: SeriesCast[]; voices: SeriesVoice[]; history: PastEpisode[]; assetsExpire: string; hookTypes: string[]; styleRefAsset: string; updatedAt: string; youtubePlaylist?: string; youtubeHandle?: string;
+  /** Showcase covers: the gallery styles earlier episodes used (Ep 1 to 5 were made by hand), so each episode picks new ones. */
+  thumbnailStyles?: CoverStyle[];
   /** Local copies (in the series folder) of the style picture and the reference video, so they can be uploaded again to a new TopView workspace. */
   styleRefFile?: string; refVideoFile?: string;
   /** Where this series' episodes go by default (Leo: no Facebook Page from 3 Dec 2026). */
