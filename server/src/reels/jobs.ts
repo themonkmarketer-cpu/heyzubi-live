@@ -165,5 +165,11 @@ export function initJobs() {
   const guard = (name: string, f: () => Promise<unknown>) => () => { void f().catch((e) => { console.warn(`[jobs] ${name}:`, (e as Error).message); tellOwner(`${name} didn’t run: ${String((e as Error).message).slice(0, 160)}`, 'error'); }); };
   // The daily YouTube comment (posted and pinned once a Short is public) is off: Murtaza, 1 Dec 2026, "not required anymore".
   new Cron('30 7 * * *', { timezone: IST, protect: true }, guard('Instagram brief', () => instagramBrief()));
+  // The Leo reels' numbers into Notion "Published posts" (Murtaza, 8 Dec 2026: on hermes-box, with his own Notion key).
+  new Cron('45 5,22 * * *', { timezone: IST, protect: true }, guard('Reel numbers', async () => {
+    const { logReelNumbers } = await import('./metrics.js');
+    const line = await logReelNumbers();
+    if (line) { setK('reel-numbers-last', JSON.stringify({ at: now(), line })); tellOwner(line); }
+  }));
   setK('jobs-started', String(now()));
 }

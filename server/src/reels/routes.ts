@@ -68,7 +68,7 @@ socialApi.get('/', (c) => {
   return c.json({
     ready, series: sr && { kind: sr.kind ?? '', name: sr.name, handle: sr.handle, hookTypes: sr.hookTypes, assetsExpire: sr.assetsExpire, cast: (sr.cast ?? []).map((x) => ({ key: x.key, name: x.name, about: x.about, image: x.image, look: x.castLine, voice: x.voice, role: x.key === formula().roles?.hero ? 'hero' : x.key === formula().roles?.closer ? 'closer' : '' })), voices: sr.voices.length },
     episodes: listEpisodes(u).map(brief), history: (sr?.history ?? []).map((h) => ({ num: h.num, title: h.title, trade: h.trade, aiEmployee: h.aiEmployee, slot: h.slot, usd: h.usd, status: h.status, cast: h.cast, hook: h.hook, cover: h.cover ?? null, links: h.links ?? {}, youtubeAt: h.youtubeAt ?? null, youtubeTitle: h.youtubeTitle ?? '', keyword: h.keyword ?? '', platforms: h.platforms ?? [], page: /^https:\/\//.test(h.page ?? '') ? h.page : '', pagePreview: h.pagePreview ?? null, ...(h.plugin ? { plugin: h.plugin, command: h.command ?? '', featuredChannel: h.featuredChannel ?? '', coverFacebook: h.coverFacebook ?? null, unit: 'plugin' } : {}) })),
-    slots: ready ? slots(u, 10) : [], next: nextNum(u), keys: { topview: !!getKey('topview'), kie: !!getKey('kie') },
+    slots: ready ? slots(u, 10) : [], next: nextNum(u), keys: { topview: !!getKey('topview'), kie: !!getKey('kie'), notion: !!getKey('notion') },
     show: { id: currentSeries(), list: shows().filter((x) => !x.archived || x.id === currentSeries()).map((x) => ({ id: x.id, name: x.name, handle: x.handle, ready: inSeries(x.id, seriesReady) })), setup: setupOf(currentSeries()) },
   });
 });
@@ -77,12 +77,13 @@ socialApi.post('/posting/open', async (c) => { const p = STR((await body(c)).pla
 socialApi.post('/posting/close', async (c) => { if (postingBusy()) throw new ReelError('It is scheduling right now.'); await closeBrowser(); return c.json({ ok: true }); });
 socialApi.put('/keys/:name', async (c) => {
   const name = c.req.param('name') as KeyName;
-  if (name !== 'topview' && name !== 'kie') throw new ReelError('No such key.');
+  if (name !== 'topview' && name !== 'kie' && name !== 'notion') throw new ReelError('No such key.');
   const v = String((await body(c)).key ?? '').trim();
   if (v && (v.length < 12 || v.length > 400 || /\s/.test(v))) throw new ReelError('That doesn’t look like a key.');
   const before = getKey(name);
   setKey(name, v);
-  if (v) { try { await (name === 'topview' ? tvCheck() : kieCheck()); } catch (e) { setKey(name, before); throw e; } }
+  const check = async () => { if (name === 'notion') { const { notionCheck } = await import('./metrics.js'); return notionCheck(); } return name === 'topview' ? tvCheck() : kieCheck(); };
+  if (v) { try { await check(); } catch (e) { setKey(name, before); throw new ReelError((e as Error).message); } }
   return c.json({ ok: true, set: !!v });
 });
 // Who draws the pictures and who renders the videos; Higgsfield's sign-in and credits.

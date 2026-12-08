@@ -71,7 +71,7 @@ export interface Posting { signedIn: Record<'instagram' | 'facebook' | 'youtube'
 export interface CastInfo { key: string; name: string; about: string; image: string; look: string; voice: string; role?: 'hero' | 'closer' | '' }
 export interface Home {
   ready: boolean; series: { kind?: string; name: string; handle: string; hookTypes: string[]; assetsExpire: string; cast: CastInfo[]; voices: number } | null;
-  episodes: Brief[]; history: Past[]; slots: Slot[]; next: number; keys: { topview: boolean; kie: boolean };
+  episodes: Brief[]; history: Past[]; slots: Slot[]; next: number; keys: { topview: boolean; kie: boolean; notion?: boolean };
   /** The series being looked at, the others to switch to, and what this one still needs. */
   show?: { id: string; list: { id: string; name: string; handle: string; ready: boolean }[]; setup: SetupItem[] };
 }

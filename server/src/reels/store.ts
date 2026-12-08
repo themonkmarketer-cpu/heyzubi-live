@@ -127,8 +127,9 @@ export const seriesReady = () => ['series.json', 'formula.json'].every((f) => fs
 
 // ---------- keys (typed in by the owner in the app; never sent back) ----------
 const KEYS = () => path.join(socialDir(), 'keys.json');
-export type KeyName = 'topview' | 'kie';
-export const getKey = (k: KeyName): string => process.env[k === 'topview' ? 'TOPVIEW_API_PLATFORM_KEY' : 'KIE_API_KEY'] || readJson<Record<string, string>>(KEYS(), {})[k] || '';
+export type KeyName = 'topview' | 'kie' | 'notion';
+const KEY_ENV: Record<KeyName, string> = { topview: 'TOPVIEW_API_PLATFORM_KEY', kie: 'KIE_API_KEY', notion: 'NOTION_API_KEY' };
+export const getKey = (k: KeyName): string => process.env[KEY_ENV[k]] || readJson<Record<string, string>>(KEYS(), {})[k] || '';
 export function setKey(k: KeyName, v: string) {
   const all = readJson<Record<string, string>>(KEYS(), {});
   if (v) all[k] = v; else delete all[k];

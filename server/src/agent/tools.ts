@@ -612,6 +612,20 @@ Fixes that need the owner (signing in, connecting an app) are theirs to do; say 
     },
   },
   {
+    name: 'reel_numbers_plan',
+    description: "For the scheduled job that logs Leo's 24-Hour Fix reel numbers in Notion: pass the Notion rows you just read from \"Published posts\" (each with url, Post, Platform, Status, pub, \"Post URL\", \"Metrics window\", Notes). It reads Meta Business Suite read-only in the posting browser and returns the exact plan: rows to create and page properties to update. It writes nothing; you apply the plan in Notion exactly as given.",
+    parameters: obj({ rows: { type: 'array', items: { type: 'object' } } }, ['rows']),
+    activity: 'working',
+    label: 'Reading the reels’ numbers',
+    impl: async (a, ctx) => {
+      if (ctx.botId !== primaryBotId()) return { output: 'Only the main agent runs this.' };
+      if (!Array.isArray(a.rows)) return { output: 'rows must be the list of Notion rows.' };
+      const { metricsPlan } = await import('../reels/metrics.js');
+      const plan = await metricsPlan(a.rows, AbortSignal.timeout(15 * 60_000));
+      return { output: JSON.stringify(plan), summary: `${plan.creates.length} to add, ${plan.updates.length} to update` };
+    },
+  },
+  {
     name: 'request_app_connection',
     description: 'Ask the user to connect an app (e.g. gmail, googlecalendar, slack, github, notion, linear) so you can use it. Use the Composio toolkit slug.',
     parameters: obj({ toolkit: { type: 'string' }, reason: { type: 'string' } }, ['toolkit', 'reason']),

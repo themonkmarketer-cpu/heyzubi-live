@@ -827,6 +827,22 @@ export async function postStatus(dir: string, o: { signal: AbortSignal; dry?: bo
   } finally { await tab?.close(); busy = false; await closeBrowser(); }
 }
 
+/**
+ * A read-only look with the posting browser (metrics.ts: the Leo reels' numbers for Notion). Only navigate, read and
+ * scroll are offered: nothing can be clicked or typed. It waits its turn like posting does and closes the browser after.
+ */
+export interface ReadTab { go(url: string): Promise<void>; ev<T = any>(fn: (...a: any[]) => T | Promise<T>, ...args: any[]): Promise<T>; wheel(dy: number): Promise<void> }
+export async function withReadTab<T>(fn: (t: ReadTab) => Promise<T>, signal: AbortSignal): Promise<T> {
+  if (busy) throw new ReelError('The posting browser is busy. Try again in a few minutes.');
+  busy = true;
+  let tab: Tab | null = null;
+  try {
+    tab = await Tab.open('about:blank', signal, [1696, 1000]);
+    const t = tab;
+    return await fn({ go: (u) => t.go(u), ev: (f, ...a) => t.ev(f, ...a), wheel: async (dy) => { await t.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 900, y: 650, deltaX: 0, deltaY: dy }); } });
+  } finally { await tab?.close(); busy = false; await closeBrowser(); }
+}
+
 export async function postAll(ep: Episode, list: Platform[], o: { signal: AbortSignal; dry?: boolean; sending?: () => void; say: (t: string) => void; done: (p: Platform, r: Posted | { error: string; shot?: string }) => void }): Promise<void> {
   if (busy) throw new ReelError('Another episode is being scheduled. Wait until it is done.');
   const pack = ep.pack!, dir = epFile(ep, pack.folder!), m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)$/.exec(pack.slot ?? '');

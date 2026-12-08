@@ -203,6 +203,7 @@ function Keys({ home, onClose, onSaved }: { home: Home; onClose: () => void; onS
       <div className="social-modal__body">
         <KeyRow name="topview" title="TopView" set={home.keys.topview} about="Pictures and renders (first choice). Make a key at platform.topview.ai with models:generate and requests:read. It is checked with a free call before it is saved." onSaved={onSaved} />
         <KeyRow name="kie" title="kie.ai" set={home.keys.kie} about="Pictures and renders when you choose it below: about $4.20 a part and $0.09 a picture, from the credits you have there. It is checked with a free call before it is saved." onSaved={onSaved} />
+        <KeyRow name="notion" title="Notion" set={!!home.keys.notion} about="Logs Leo’s reel numbers in “Published posts” at 05:45 and 22:45 IST. Make an internal integration at notion.so/profile/integrations, share only “Published posts” with it (••• › Connections), then paste its secret. It is checked before it is saved." onSaved={onSaved} />
         <GenRow home={home} onOpened={close} />
         <AccountsRow home={home} />
         <div className="skey"><div><b>ElevenLabs</b><small>Voices, through Zubi’s Composio. Nothing to add here.</small></div></div>
